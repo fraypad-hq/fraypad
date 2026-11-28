@@ -4,7 +4,6 @@ members = [
   "crates/server_evdev",
   "crates/fraypad_protocol",
   "crates/fraypad_server_core",
-  "crates/client_gdext",
 ]
 
 [workspace.package]
@@ -20,7 +19,6 @@ bytemuck = { version = "1.25", features = ["derive"] }
 anyhow = "1.0"
 evdev = "0.13"
 nix = { version = "0.29", features = ["fs", "poll"] }
-godot = "0.5"
 fraypad_protocol = { path = "crates/fraypad_protocol", version = "0.3.0" }
 fraypad_server_core = { path = "crates/fraypad_server_core", version = "0.3.0" }
 
@@ -38,9 +36,6 @@ missing_docs = "allow"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
-
-[profile.dev.package.client_gdext]
-opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 1

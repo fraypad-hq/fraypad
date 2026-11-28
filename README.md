@@ -2,15 +2,15 @@
 
 Use your phone as an Xbox 360 controller for your PC.
 
-Fraypad turns a Godot app running on an Android phone into a wireless gamepad.
+Fraypad turns a Compose Multiplatform (KMP) app running on an Android phone (or desktop) into a wireless gamepad.
 A server on your Linux PC receives the input over UDP and re-emits it through a
 virtual `uinput` device that is spoofed to look like a Microsoft Xbox 360
 controller, so games see a normal X360 pad.
 
 ```
  ┌─────────────────────┐   UDP :54321   ┌──────────────────────────┐
- │  Phone (Godot app)  │ ─────────────► │  PC (fraypad server)     │
- │  crates/client_gdext│ ◄───────────── │  crates/server_evdev     │
+ │  Phone (KMP app)    │ ─────────────► │  PC (fraypad server)     │
+ │  kmp/composeApp     │ ◄───────────── │  crates/server_evdev     │
  └─────────────────────┘   handshake,   └────────────┬─────────────┘
                         heartbeat, rumble            │ uinput
                                                      ▼
@@ -24,14 +24,13 @@ at your PC.
 
 ## Repository layout
 
-| Path                        | What it is                                                     |
-| --------------------------- | -------------------------------------------------------------- |
-| `crates/fraypad_protocol`   | Wire format shared by client and server (packets + evdev codes). |
+| Path                         | What it is                                                     |
+| ---------------------------- | -------------------------------------------------------------- |
+| `crates/fraypad_protocol`    | Wire format shared by client and server (packets + evdev codes). |
 | `crates/fraypad_server_core` | Backend-agnostic server logic: sessions, routing, eviction.    |
-| `crates/client_gdext`       | Godot GDExtension (Rust) — the phone-side networking client.     |
-| `crates/server_evdev`       | Linux server (`fraypad` binary) — receives UDP, drives `uinput`. |
-| `godot/`                    | The Android app: UI scene, virtual sticks/buttons, GDScript.     |
-| `scripts/`                  | Android toolchain setup and build.                               |
+| `crates/server_evdev`        | Linux server (`fraypad` binary) — receives UDP, drives `uinput`. |
+| `kmp/`                       | Compose Multiplatform (Android + Desktop) client app.          |
+| `scripts/`                   | Android release build helper.                                  |
 
 ## Running the server (Linux PC)
 
@@ -70,60 +69,24 @@ must be on the same network.
 
 ## Building the phone app (Android)
 
-Two steps: provision the toolchain once, then build.
-
 ```sh
-./scripts/setup-android.sh      # SDK, NDK, build-tools, debug keystore, templates
-./scripts/build-android.sh      # cross-compile the client + export the APK
-# -> godot/export/fraypad-android.apk
+./scripts/build-android.sh
+# -> kmp/composeApp/build/outputs/apk/release/composeApp-release.apk
 ```
 
 Install and run it:
 
 ```sh
-adb install -r godot/export/fraypad-android.apk
-adb shell am start -n com.fraypad.app/com.godot.game.GodotApp
+adb install -r kmp/composeApp/build/outputs/apk/release/composeApp-release.apk
+adb shell am start -n com.fraypad.app/.MainActivity
 ```
-
-> If you previously saw `Unable to open Android 'build-tools' directory`, that
-> means the SDK was not installed where Godot expects. `setup-android.sh`
-> installs `build-tools`, `platforms`, `platform-tools`, and the NDK under
-> `~/android` (override with `ANDROID_SDK_ROOT`). The pacman `android-tools`
-> package only ships `adb`/`fastboot` and is **not** sufficient on its own.
 
 ### Toolchain requirements
 
-- Godot **4.7.x** (the project's feature tag and export templates must match
-  your editor version)
-- A JDK (for `keytool` and `apksigner`)
-- [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk) for cross-compiling
+- JDK 21 (configured via `kmp/gradle.properties`)
+- Android SDK at `~/android` (configured via `kmp/local.properties`)
 
-`setup-android.sh` is idempotent and prints the exact paths to plug into
-Godot's Editor Settings if you prefer doing it by hand.
-
-### Build flags
-
-| Variable            | Default                         | Effect                                  |
-| ------------------- | ------------------------------- | --------------------------------------- |
-| `RELEASE=1`         | `0`                             | Optimized build + release export.        |
-| `APK_OUT`           | `godot/export/fraypad-android.apk` | Where to write the APK.               |
-| `ANDROID_SDK_ROOT`  | `~/android`                     | SDK root.                                |
-| `ANDROID_NDK_HOME`  | `<sdk>/ndk/<ndk>`               | NDK directory.                           |
-| `ANDROID_NDK`       | `28.2.13676358`                 | NDK version.                             |
-| `ANDROID_API`       | `36`                            | Platform / build-tools API level (setup). |
-| `ANDROID_BUILD_TOOLS` | `36.0.0`                      | build-tools revision (setup).            |
-| `SKIP_TEMPLATES=1`  | `0`                             | Skip the ~1.2 GB export-template download (setup). |
-| `GODOT_BIN`         | `godot`                         | Godot executable.                        |
-
-`build-android.sh` refuses to succeed if the exported APK does not contain a
-real (non-empty) `libclient_gdext.so`, because Godot will silently package a
-0-byte placeholder when the native library is missing.
-
-A `RELEASE=1` export is signed with a local self-signed keystore that
-`setup-android.sh` generates at `~/.android/fraypad-release.keystore`. Override
-the path with `FRAYPAD_RELEASE_KEYSTORE` and the credentials with
-`FRAYPAD_RELEASE_KEYSTORE_USER` / `FRAYPAD_RELEASE_KEYSTORE_PASSWORD`. Swap in
-your own keystore before distributing.
+Release APKs are signed with `~/.android/fraypad-release.keystore` when present (override with `FRAYPAD_RELEASE_KEYSTORE`, `FRAYPAD_RELEASE_KEYSTORE_USER`, `FRAYPAD_RELEASE_KEYSTORE_PASSWORD`).
 
 ## Playing
 
