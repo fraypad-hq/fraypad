@@ -2,10 +2,13 @@
 name = "fraypad_server_core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
-publish = false
+description = "Backend-agnostic session, routing, and rumble logic for Fraypad servers."
+readme = "README.md"
+keywords = ["gamepad", "controller", "input", "server"]
+categories = ["network-programming", "game-development"]
 
 [dependencies]
 fraypad_protocol = { workspace = true }

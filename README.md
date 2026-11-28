@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="Fraypad logo" width="160" />
+</p>
+
 # Fraypad
 
 Use your phone as an Xbox 360 controller for your PC.
@@ -144,6 +148,10 @@ slot from that, so packets cannot be spoofed into another player's pad.
 
 Keyboard/mouse events share the `Input` kind; bit 15 of `event_type` routes the
 event to the MouseBoard instead of a gamepad.
+
+## Credits
+
+The Fraypad logo is based on **Ferris the Crab** by **Karen Rustad Tölva** (<https://rustacean.net/>), released under the CC0 public domain dedication.
 
 ## License
 

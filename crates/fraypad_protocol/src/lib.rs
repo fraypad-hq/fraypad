@@ -1,39 +1,68 @@
+//! Wire-format definitions and Linux `evdev` constants for Fraypad.
+//!
+//! Every datagram exchanged between a Fraypad client and server is a fixed
+//! 16-byte little-endian [`Packet`] carrying a handshake, input event,
+//! heartbeat/pong, rumble feedback, or resync request.
+
 use bytemuck::{Pod, Zeroable};
 
+/// Magic header (`0xF3A9`) identifying Fraypad protocol packets.
 pub const PACKET_MAGIC: u16 = 0xF3A9;
 
+/// Current wire protocol version.
 pub const PROTOCOL_VERSION: u8 = 1;
 
+/// Fixed byte size of a serialized [`Packet`].
 pub const PACKET_SIZE: usize = 16;
 
+/// A fixed-size 16-byte Fraypad UDP datagram.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Pod, Zeroable)]
 pub struct Packet {
+    /// Magic header; must equal [`PACKET_MAGIC`].
     pub magic: u16,
+    /// Protocol version; must equal [`PROTOCOL_VERSION`].
     pub version: u8,
+    /// Discriminant for [`PacketKind`].
     pub kind: u8,
+    /// Assigned player slot (`0..=3`) for gamepad routing.
     pub player_id: u16,
+    /// Per-route wrapping sequence number (`Input` packets only).
     pub seq_id: u16,
+    /// `evdev` event type (bit 15 = [`codes::ROUTE_KBM`]), or weak rumble magnitude.
     pub event_type: u16,
+    /// `evdev` event code, or strong rumble magnitude.
     pub code: u16,
+    /// `evdev` event value, timestamp payload, reject reason, or rumble duration (ms).
     pub value: i32,
 }
 
+/// Discriminant identifying the purpose of a [`Packet`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PacketKind {
+    /// Client-to-server connection request.
     Hello = 0,
+    /// Server-to-client connection acceptance carrying assigned `player_id`.
     Welcome = 1,
+    /// Server-to-client connection rejection carrying a [`RejectReason`].
     Reject = 2,
+    /// Client-to-server graceful disconnect notification.
     Bye = 3,
+    /// Client-to-server controller, keyboard, or mouse input event.
     Input = 4,
+    /// Client-to-server keepalive and RTT probe.
     Heartbeat = 5,
+    /// Server-to-client heartbeat reply echoing the probe timestamp.
     Pong = 6,
+    /// Server-to-client force-feedback rumble command.
     Rumble = 7,
+    /// Server-to-client request to re-send full cached input state.
     Resync = 8,
 }
 
 impl PacketKind {
+    /// Converts a raw wire byte into a [`PacketKind`], returning `None` if unknown.
     #[must_use]
     pub const fn from_u8(v: u8) -> Option<Self> {
         match v {
@@ -51,13 +80,18 @@ impl PacketKind {
     }
 }
 
+/// Reason code carried in [`PacketKind::Reject`] packets.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(i32)]
 pub enum RejectReason {
+    /// All player slots are currently occupied.
     ServerFull = 0,
+    /// Client protocol version does not match [`PROTOCOL_VERSION`].
     VersionMismatch = 1,
 }
 
+/// Linux `evdev` event type, button, axis, and key constants used on the wire.
+#[allow(missing_docs)]
 pub mod codes {
     pub const ROUTE_KBM: u16 = 1 << 15;
 
@@ -68,11 +102,13 @@ pub mod codes {
     pub const EV_REL: u16 = 2;
     pub const EV_ABS: u16 = 3;
 
+    /// Extracts the underlying `evdev` event type without the [`ROUTE_KBM`] bit.
     #[must_use]
     pub const fn event_type(event_type: u16) -> u16 {
         event_type & TYPE_MASK
     }
 
+    /// Returns `true` if `event_type` is routed to the keyboard/mouse device.
     #[must_use]
     pub const fn is_kbm(event_type: u16) -> bool {
         event_type & ROUTE_KBM != 0
@@ -148,6 +184,7 @@ pub mod codes {
 }
 
 impl Packet {
+    /// Creates a new packet of the given `kind` with zeroed payload fields.
     #[must_use]
     pub const fn new(kind: PacketKind) -> Self {
         Self {
@@ -162,16 +199,19 @@ impl Packet {
         }
     }
 
+    /// Decodes the packet's [`PacketKind`], or returns `None` if unknown.
     #[must_use]
     pub const fn kind(self) -> Option<PacketKind> {
         PacketKind::from_u8(self.kind)
     }
 
+    /// Returns `true` if the packet carries the expected magic and protocol version.
     #[must_use]
     pub const fn is_valid(&self) -> bool {
         self.magic == PACKET_MAGIC && self.version == PROTOCOL_VERSION
     }
 
+    /// Constructs an [`PacketKind::Input`] packet.
     #[must_use]
     pub const fn input(
         player_id: u16,
@@ -192,6 +232,7 @@ impl Packet {
         }
     }
 
+    /// Constructs a [`PacketKind::Rumble`] packet with strong/weak magnitudes and duration.
     #[must_use]
     pub fn rumble(player_id: u16, strong: u16, weak: u16, duration_ms: u32) -> Self {
         Self {
@@ -206,6 +247,7 @@ impl Packet {
         }
     }
 
+    /// Extracts `(strong, weak, duration_ms)` if this is a [`PacketKind::Rumble`] packet.
     #[must_use]
     pub fn rumble_params(self) -> Option<(u16, u16, u32)> {
         if self.kind() == Some(PacketKind::Rumble) {
@@ -219,13 +261,13 @@ impl Packet {
         }
     }
 
+    /// Serializes the packet into its 16-byte little-endian wire representation.
     #[must_use]
     pub fn to_bytes(self) -> [u8; PACKET_SIZE] {
-        bytemuck::bytes_of(&self)
-            .try_into()
-            .expect("Packet is PACKET_SIZE bytes")
+        bytemuck::cast(self)
     }
 
+    /// Parses and validates a packet from raw datagram bytes.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let packet: &Self = bytemuck::try_from_bytes(bytes).ok()?;

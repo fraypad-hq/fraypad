@@ -1,45 +1,71 @@
+//! Backend-agnostic session, routing, and force-feedback logic for Fraypad servers.
+//!
+//! Drive [`ServerCore`] from any UDP event loop and implement [`Backend`] for
+//! the host virtual input subsystem (such as Linux `uinput`).
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use fraypad_protocol::{Packet, PacketKind, RejectReason, codes};
 
+/// Maximum number of concurrent gamepad slots supported by the protocol.
 pub const MAX_PLAYERS: usize = 4;
 
+/// Force-feedback rumble event read from a virtual gamepad.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Rumble {
+    /// Low-frequency (strong) motor magnitude (`0..=65535`).
     pub strong: u16,
+    /// High-frequency (weak) motor magnitude (`0..=65535`).
     pub weak: u16,
+    /// Effect duration in milliseconds (`0` = play until stopped).
     pub duration_ms: u32,
 }
 
+/// Decoded input event ready to be emitted to a virtual device.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct InputEvent {
+    /// `evdev` event type (e.g. `EV_KEY`, `EV_ABS`, `EV_REL`).
     pub event_type: u16,
+    /// `evdev` key, button, or axis code.
     pub code: u16,
+    /// Event value.
     pub value: i32,
 }
 
+/// Destination virtual device for an [`InputEvent`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Target {
+    /// Player-specific virtual gamepad (`0..MAX_PLAYERS`).
     Gamepad(usize),
+    /// Shared virtual keyboard and mouse device.
     KeyboardMouse,
 }
 
+/// Platform virtual-device backend driven by [`ServerCore`].
 pub trait Backend {
+    /// Allocates and registers the virtual gamepad for `slot`.
     fn create_pad(&mut self, slot: usize);
 
+    /// Tears down the virtual gamepad for `slot`.
     fn destroy_pad(&mut self, slot: usize);
 
+    /// Resets all buttons and axes on `slot` to neutral before teardown.
     fn neutralize_pad(&mut self, slot: usize);
 
+    /// Emits a single input event to `target`.
     fn emit(&mut self, target: Target, event: InputEvent);
 
+    /// Drains any pending force-feedback rumble events for `slot`.
     fn poll_rumble(&mut self, slot: usize) -> Vec<Rumble>;
 }
 
+/// Timing configuration for [`ServerCore`].
 #[derive(Debug, Copy, Clone)]
 pub struct Config {
+    /// Duration of inactivity before a client session is evicted.
     pub client_timeout: Duration,
+    /// Interval between periodic housekeeping sweeps.
     pub housekeep_interval: Duration,
 }
 
@@ -143,12 +169,16 @@ impl SessionTable {
     }
 }
 
+/// Outbound UDP packet queued for delivery to a client.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Reply {
+    /// Destination client socket address.
     pub to: SocketAddr,
+    /// Packet to serialize and send.
     pub packet: Packet,
 }
 
+/// Stateful Fraypad server core managing client sessions and input routing.
 pub struct ServerCore<B: Backend> {
     backend: B,
     sessions: SessionTable,
@@ -156,6 +186,7 @@ pub struct ServerCore<B: Backend> {
 }
 
 impl<B: Backend> ServerCore<B> {
+    /// Creates a new [`ServerCore`] wrapping `backend` with the given `config`.
     #[must_use]
     pub const fn new(backend: B, config: Config) -> Self {
         Self {
@@ -165,25 +196,30 @@ impl<B: Backend> ServerCore<B> {
         }
     }
 
+    /// Returns a shared reference to the underlying [`Backend`].
     #[must_use]
     pub const fn backend(&self) -> &B {
         &self.backend
     }
 
+    /// Returns a mutable reference to the underlying [`Backend`].
     pub const fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
     }
 
+    /// Returns the configured inactivity timeout before client eviction.
     #[must_use]
     pub const fn client_timeout(&self) -> Duration {
         self.config.client_timeout
     }
 
+    /// Returns the configured periodic housekeeping interval.
     #[must_use]
     pub const fn housekeep_interval(&self) -> Duration {
         self.config.housekeep_interval
     }
 
+    /// Processes a raw UDP datagram from `from` at timestamp `now` and returns replies.
     pub fn handle_datagram(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) -> Vec<Reply> {
         let Some(packet) = Packet::from_bytes(bytes) else {
             return Vec::new();
@@ -284,6 +320,7 @@ impl<B: Backend> ServerCore<B> {
         Vec::new()
     }
 
+    /// Drains pending rumble events across all active slots and builds `Rumble` replies.
     pub fn flush_rumble(&mut self) -> Vec<Reply> {
         let mut replies = Vec::new();
         for slot in 0..MAX_PLAYERS {
@@ -306,6 +343,7 @@ impl<B: Backend> ServerCore<B> {
         replies
     }
 
+    /// Flushes rumble events and evicts any expired client sessions as of `now`.
     pub fn housekeep(&mut self, now: Instant) -> Vec<Reply> {
         let replies = self.flush_rumble();
 
@@ -424,8 +462,8 @@ mod tests {
         let (mut core, now) = start();
         let replies =
             core.handle_datagram(&input(1, codes::EV_KEY, codes::BTN_SOUTH, 1), addr(1), now);
-        assert!(replies.is_empty());
-        assert!(core.backend.calls.is_empty());
+        assert_eq!(replies, []);
+        assert_eq!(core.backend.calls, []);
     }
 
     #[test]
@@ -517,10 +555,7 @@ mod tests {
     fn heartbeat_from_unknown_addr_is_ignored() {
         let (mut core, now) = start();
         let hb = Packet::new(PacketKind::Heartbeat);
-        assert!(
-            core.handle_datagram(&hb.to_bytes(), addr(1), now)
-                .is_empty()
-        );
+        assert_eq!(core.handle_datagram(&hb.to_bytes(), addr(1), now), []);
     }
 
     #[test]
@@ -552,7 +587,7 @@ mod tests {
         core.backend.calls.clear();
         let later = now + core.client_timeout() + Duration::from_millis(1);
         let replies = core.housekeep(later);
-        assert!(replies.is_empty());
+        assert_eq!(replies, []);
         assert!(core.backend.calls.contains(&Call::NeutralizePad(0)));
         assert!(core.backend.calls.contains(&Call::DestroyPad(0)));
         assert_eq!(connect(&mut core, addr(2), later), 0);
@@ -581,11 +616,8 @@ mod tests {
         let (mut core, now) = start();
         connect(&mut core, addr(1), now);
         core.backend.calls.clear();
-        assert!(
-            core.handle_datagram(b"not a packet", addr(1), now)
-                .is_empty()
-        );
-        assert!(core.backend.calls.is_empty());
+        assert_eq!(core.handle_datagram(b"not a packet", addr(1), now), []);
+        assert_eq!(core.backend.calls, []);
     }
 
     #[test]
@@ -594,6 +626,6 @@ mod tests {
         connect(&mut core, addr(1), now);
         let mut p = Packet::new(PacketKind::Hello);
         p.version = fraypad_protocol::PROTOCOL_VERSION + 1;
-        assert!(core.handle_datagram(&p.to_bytes(), addr(1), now).is_empty());
+        assert_eq!(core.handle_datagram(&p.to_bytes(), addr(1), now), []);
     }
 }

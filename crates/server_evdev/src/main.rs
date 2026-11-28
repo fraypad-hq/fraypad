@@ -1,3 +1,5 @@
+//! Linux `uinput`/`evdev` UDP server binary for Fraypad.
+
 use std::collections::{HashMap, VecDeque};
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, AsRawFd};
