@@ -7,9 +7,8 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
-rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/fraypad-hq/fraypad"
 
@@ -18,8 +17,8 @@ bytemuck = { version = "1.25", features = ["derive"] }
 anyhow = "1.0"
 evdev = "0.13"
 nix = { version = "0.29", features = ["fs", "poll"] }
-fraypad_protocol = { path = "crates/fraypad_protocol", version = "0.4.0" }
-fraypad_server_core = { path = "crates/fraypad_server_core", version = "0.4.0" }
+fraypad_protocol = { path = "crates/fraypad_protocol", version = "0.4.1" }
+fraypad_server_core = { path = "crates/fraypad_server_core", version = "0.4.1" }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
