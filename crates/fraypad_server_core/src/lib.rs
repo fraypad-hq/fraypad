@@ -165,6 +165,11 @@ impl<B: Backend> ServerCore<B> {
         }
     }
 
+    #[must_use]
+    pub const fn backend(&self) -> &B {
+        &self.backend
+    }
+
     pub const fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
     }
@@ -279,9 +284,8 @@ impl<B: Backend> ServerCore<B> {
         Vec::new()
     }
 
-    pub fn housekeep(&mut self, now: Instant) -> Vec<Reply> {
+    pub fn flush_rumble(&mut self) -> Vec<Reply> {
         let mut replies = Vec::new();
-
         for slot in 0..MAX_PLAYERS {
             let Some(addr) = self.sessions.addr_of(slot) else {
                 continue;
@@ -299,6 +303,11 @@ impl<B: Backend> ServerCore<B> {
                 });
             }
         }
+        replies
+    }
+
+    pub fn housekeep(&mut self, now: Instant) -> Vec<Reply> {
+        let replies = self.flush_rumble();
 
         for slot in self.sessions.evict_expired(now, self.config.client_timeout) {
             self.backend.neutralize_pad(slot);

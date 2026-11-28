@@ -19,7 +19,7 @@ homepage = "https://github.com/fraypad-hq/fraypad"
 bytemuck = { version = "1.25", features = ["derive"] }
 anyhow = "1.0"
 evdev = "0.13"
-nix = { version = "0.29", features = ["fs"] }
+nix = { version = "0.29", features = ["fs", "poll"] }
 godot = "0.5"
 fraypad_protocol = { path = "crates/fraypad_protocol", version = "0.3.0" }
 fraypad_server_core = { path = "crates/fraypad_server_core", version = "0.3.0" }

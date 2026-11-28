@@ -6,6 +6,7 @@ const CONFIG_PATH := "user://config.cfg"
 @onready var client: FraypadClient = $FraypadClient
 
 var _server_addr: String = DEFAULT_SERVER
+var _digital_triggers: bool = false
 var _store: LayoutStore
 var _units: Array[LayoutUnit] = []
 var _is_kbm: bool = false
@@ -54,6 +55,9 @@ func _ready() -> void:
 	%SettingsCloseButton.pressed.connect(func(): %SettingsPanel.visible = false)
 	%ServerField.text = _server_addr
 	%ServerField.text_submitted.connect(func(_t: String): _save_settings())
+	%DigitalTriggersToggle.button_pressed = _digital_triggers
+	%DigitalTriggersToggle.toggled.connect(_on_digital_triggers_toggled)
+	_apply_digital_triggers()
 	%SaveButton.pressed.connect(_save_settings)
 	%RetryButton.pressed.connect(_reconnect)
 	%DisconnectButton.pressed.connect(_disconnect)
@@ -357,12 +361,27 @@ func _load_config() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(CONFIG_PATH) == OK:
 		_server_addr = str(cfg.get_value("net", "server", DEFAULT_SERVER))
+		_digital_triggers = bool(cfg.get_value("input", "digital_triggers", false))
 
 
 func _save_config() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("net", "server", _server_addr)
+	cfg.set_value("input", "digital_triggers", _digital_triggers)
 	cfg.save(CONFIG_PATH)
+
+
+func _on_digital_triggers_toggled(enabled: bool) -> void:
+	_digital_triggers = enabled
+	_apply_digital_triggers()
+	_save_config()
+
+
+func _apply_digital_triggers() -> void:
+	%LT.release()
+	%RT.release()
+	%LT.digital_trigger = _digital_triggers
+	%RT.digital_trigger = _digital_triggers
 
 
 func _toggle_settings() -> void:

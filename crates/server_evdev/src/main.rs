@@ -1,21 +1,21 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::UdpSocket;
-use std::os::fd::AsRawFd;
-use std::time::{Duration, Instant};
+use std::os::fd::{AsFd, AsRawFd};
+use std::time::Instant;
 
 use evdev::{
     AbsInfo, AbsoluteAxisCode, AttributeSet, EventSummary, FFEffectCode, FFEffectKind, InputEvent,
     KeyCode, RelativeAxisCode, UInputCode, UinputAbsSetup, uinput::VirtualDevice,
 };
+use nix::errno::Errno;
 use nix::fcntl::{F_SETFL, OFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 use anyhow::{Context, Result};
 use fraypad_protocol::codes;
 use fraypad_server_core::{
     Backend, Config, InputEvent as CoreEvent, Reply, Rumble, ServerCore, Target,
 };
-
-const RECV_TIMEOUT: Duration = Duration::from_millis(50);
 
 fn build_gamepad(player_num: usize) -> Result<VirtualDevice> {
     let mut keys = AttributeSet::new();
@@ -421,8 +421,8 @@ impl FraypadServer {
 
         let socket = UdpSocket::bind("0.0.0.0:54321").context("Failed to bind UDP socket.")?;
         socket
-            .set_read_timeout(Some(RECV_TIMEOUT))
-            .context("Failed to set socket read timeout.")?;
+            .set_nonblocking(true)
+            .context("Failed to set socket non-blocking.")?;
         println!("Server listening on port 54321");
 
         Ok(Self { core, socket })
@@ -440,19 +440,36 @@ impl FraypadServer {
         let mut last_housekeep = Instant::now();
 
         loop {
-            self.core.backend_mut().drain_ff();
+            let now = Instant::now();
+            let remaining = interval.saturating_sub(now.saturating_duration_since(last_housekeep));
+            let timeout = PollTimeout::try_from(remaining.as_millis()).unwrap_or(PollTimeout::MAX);
 
-            match self.socket.recv_from(&mut buf) {
-                Ok((len, src_addr)) => {
-                    let replies = self
-                        .core
-                        .handle_datagram(&buf[..len], src_addr, Instant::now());
-                    self.send_replies(&replies);
+            let mut poll_fds = Vec::with_capacity(1 + fraypad_server_core::MAX_PLAYERS);
+            poll_fds.push(PollFd::new(self.socket.as_fd(), PollFlags::POLLIN));
+            for pad in self.core.backend().pads.iter().flatten() {
+                poll_fds.push(PollFd::new(pad.as_fd(), PollFlags::POLLIN));
+            }
+
+            match poll(&mut poll_fds, timeout) {
+                Ok(_) | Err(Errno::EINTR) => {}
+                Err(e) => return Err(e).context("poll error"),
+            }
+
+            self.core.backend_mut().drain_ff();
+            let rumble_replies = self.core.flush_rumble();
+            self.send_replies(&rumble_replies);
+
+            loop {
+                match self.socket.recv_from(&mut buf) {
+                    Ok((len, src_addr)) => {
+                        let replies =
+                            self.core
+                                .handle_datagram(&buf[..len], src_addr, Instant::now());
+                        self.send_replies(&replies);
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e).context("UDP read error"),
                 }
-                Err(ref e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut => {}
-                Err(e) => return Err(e).context("UDP read error"),
             }
 
             let now = Instant::now();

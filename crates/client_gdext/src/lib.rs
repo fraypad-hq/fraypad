@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use fraypad_protocol::{Packet, PacketKind, RejectReason, codes};
@@ -14,6 +17,13 @@ const HELLO_TIMEOUT: Duration = Duration::from_millis(500);
 const HELLO_ATTEMPTS: u32 = 5;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 const SERVER_SILENCE_TIMEOUT: Duration = Duration::from_millis(3000);
+const RX_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+
+struct RxEvent {
+    packet: Packet,
+    received_at: Instant,
+    rtt_ms: Option<i32>,
+}
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum ConnState {
@@ -27,6 +37,8 @@ enum ConnState {
 pub struct FraypadClient {
     base: Base<Node>,
     socket: Option<UdpSocket>,
+    rx_queue: Arc<Mutex<Vec<RxEvent>>>,
+    rx_stop: Option<Arc<AtomicBool>>,
     server_addr: String,
     state: ConnState,
     player_slot: Option<u16>,
@@ -47,6 +59,8 @@ impl INode for FraypadClient {
         Self {
             base,
             socket: None,
+            rx_queue: Arc::new(Mutex::new(Vec::new())),
+            rx_stop: None,
             server_addr: String::new(),
             state: ConnState::Disconnected,
             player_slot: None,
@@ -131,6 +145,28 @@ impl FraypadClient {
             return;
         }
 
+        let rx_sock = match sock.try_clone() {
+            Ok(s) => s,
+            Err(e) => {
+                godot_error!("Fraypad: failed to clone socket for receiver: {e}");
+                self.base_mut().emit_signal("disconnected", &[]);
+                return;
+            }
+        };
+        if let Err(e) = rx_sock.set_nonblocking(false) {
+            godot_error!("Fraypad: failed to set receiver socket blocking: {e}");
+            self.base_mut().emit_signal("disconnected", &[]);
+            return;
+        }
+        if let Err(e) = rx_sock.set_read_timeout(Some(RX_POLL_TIMEOUT)) {
+            godot_error!("Fraypad: failed to set receiver timeout: {e}");
+            self.base_mut().emit_signal("disconnected", &[]);
+            return;
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        self.spawn_rx_thread(rx_sock, Arc::clone(&stop));
+        self.rx_stop = Some(stop);
         self.socket = Some(sock);
         self.state = ConnState::Connecting;
         self.hello_attempts = 0;
@@ -240,13 +276,14 @@ impl FraypadClient {
     }
 
     fn tick_connecting(&mut self) {
-        while let Some(packet) = self.poll_packet() {
+        for ev in self.drain_rx() {
+            let packet = ev.packet;
             match packet.kind() {
                 Some(PacketKind::Welcome) => {
                     self.player_slot = Some(packet.player_id);
                     self.state = ConnState::Connected;
                     self.last_heartbeat = Some(Instant::now());
-                    self.last_server_contact = Some(Instant::now());
+                    self.last_server_contact = Some(ev.received_at);
                     self.seq_gamepad = 0;
                     self.seq_kbm = 0;
                     self.state_cache.clear();
@@ -283,9 +320,10 @@ impl FraypadClient {
     }
 
     fn tick_connected(&mut self) {
-        let mut heard_from_server = false;
-        while let Some(packet) = self.poll_packet() {
-            heard_from_server = true;
+        let mut latest_contact = None;
+        for ev in self.drain_rx() {
+            latest_contact = Some(ev.received_at);
+            let packet = ev.packet;
             match packet.kind() {
                 Some(PacketKind::Rumble) => {
                     if let Some((strong, weak, duration_ms)) = packet.rumble_params() {
@@ -303,19 +341,17 @@ impl FraypadClient {
                     self.resync_state();
                 }
                 Some(PacketKind::Pong) => {
-                    let sent_time = packet.value;
-                    let now_ms =
-                        i32::try_from(self.start_time.elapsed().as_millis()).unwrap_or(i32::MAX);
-                    let rtt = (now_ms - sent_time).max(0);
-                    self.last_ping_ms = rtt;
-                    self.base_mut()
-                        .emit_signal("ping_updated", &[rtt.to_variant()]);
+                    if let Some(rtt) = ev.rtt_ms {
+                        self.last_ping_ms = rtt;
+                        self.base_mut()
+                            .emit_signal("ping_updated", &[rtt.to_variant()]);
+                    }
                 }
                 _ => {}
             }
         }
-        if heard_from_server {
-            self.last_server_contact = Some(Instant::now());
+        if let Some(contact) = latest_contact {
+            self.last_server_contact = Some(contact);
         }
 
         if self
@@ -326,7 +362,6 @@ impl FraypadClient {
             let mut hb = Packet::new(PacketKind::Heartbeat);
             hb.value = i32::try_from(self.start_time.elapsed().as_millis()).unwrap_or(i32::MAX);
             self.send_raw(&hb);
-            self.resync_state();
         }
 
         if self
@@ -401,16 +436,53 @@ impl FraypadClient {
         }
     }
 
-    fn poll_packet(&self) -> Option<Packet> {
-        let sock = self.socket.as_ref()?;
-        let mut buf = [0u8; 64];
-        match sock.recv_from(&mut buf) {
-            Ok((len, _)) => Packet::from_bytes(&buf[..len]),
-            Err(_) => None,
-        }
+    fn spawn_rx_thread(&self, sock: UdpSocket, stop: Arc<AtomicBool>) {
+        let queue = Arc::clone(&self.rx_queue);
+        let start_time = self.start_time;
+        thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            while !stop.load(Ordering::Relaxed) {
+                match sock.recv_from(&mut buf) {
+                    Ok((len, _)) => {
+                        let received_at = Instant::now();
+                        let Some(packet) = Packet::from_bytes(&buf[..len]) else {
+                            continue;
+                        };
+                        let rtt_ms = (packet.kind() == Some(PacketKind::Pong)).then(|| {
+                            let now_ms = i32::try_from(start_time.elapsed().as_millis())
+                                .unwrap_or(i32::MAX);
+                            (now_ms - packet.value).max(0)
+                        });
+                        if let Ok(mut q) = queue.lock() {
+                            q.push(RxEvent {
+                                packet,
+                                received_at,
+                                rtt_ms,
+                            });
+                        }
+                    }
+                    Err(ref e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    fn drain_rx(&self) -> Vec<RxEvent> {
+        self.rx_queue
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut q| std::mem::take(&mut *q))
     }
 
     fn reset_connection(&mut self) {
+        if let Some(stop) = self.rx_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Ok(mut q) = self.rx_queue.lock() {
+            q.clear();
+        }
         self.socket = None;
         self.state = ConnState::Disconnected;
         self.player_slot = None;

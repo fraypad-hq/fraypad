@@ -13,6 +13,7 @@ enum Action {
 
 @export var action: Action = Action.NONE
 @export var overlap_margin: float = 8.0
+@export var digital_trigger: bool = false
 
 var _client: FraypadClient
 var _left_stick: FraypadStick
@@ -185,8 +186,8 @@ func _input(event: InputEvent) -> void:
 					return
 				_press_origin[index] = global_pos
 				_fingers[index] = true
-				trigger_value = 0.0
-				_send_trigger(0.0)
+				trigger_value = 1.0 if digital_trigger else 0.0
+				_send_trigger(trigger_value)
 				queue_redraw()
 			else:
 				if _is_trigger_finger(index):
@@ -219,6 +220,8 @@ func _input(event: InputEvent) -> void:
 		if _is_trigger():
 			if not _press_origin.has(index):
 				return
+			if digital_trigger:
+				return
 			trigger_value = _calculate_trigger_pull(index, global_pos)
 			_send_trigger(trigger_value)
 			queue_redraw()
@@ -248,8 +251,8 @@ func _input(event: InputEvent) -> void:
 					return
 				_press_origin[index] = global_pos
 				_fingers[index] = true
-				trigger_value = 0.0
-				_send_trigger(0.0)
+				trigger_value = 1.0 if digital_trigger else 0.0
+				_send_trigger(trigger_value)
 				queue_redraw()
 			else:
 				if _is_trigger_finger(index):
@@ -277,6 +280,8 @@ func _input(event: InputEvent) -> void:
 		is_touch_event = true
 		if _is_trigger():
 			if not _press_origin.has(index):
+				return
+			if digital_trigger:
 				return
 			trigger_value = _calculate_trigger_pull(MOUSE_TOUCH_INDEX, global_pos)
 			_send_trigger(trigger_value)

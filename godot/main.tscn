@@ -408,9 +408,9 @@ anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
 offset_left = -260.0
-offset_top = -90.0
+offset_top = -115.0
 offset_right = 260.0
-offset_bottom = 90.0
+offset_bottom = 115.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 0
@@ -451,31 +451,40 @@ offset_bottom = 122.0
 placeholder_text = "192.168.1.10:54321"
 clear_button_enabled = true
 
+[node name="DigitalTriggersToggle" type="CheckButton" parent="SettingsPanel" unique_id=981234040]
+unique_name_in_owner = true
+layout_mode = 0
+offset_left = 20.0
+offset_top = 132.0
+offset_right = 500.0
+offset_bottom = 168.0
+text = "Digital LT / RT (hold = 100%)"
+
 [node name="SaveButton" type="Button" parent="SettingsPanel" unique_id=981234007]
 unique_name_in_owner = true
 layout_mode = 0
 offset_left = 20.0
-offset_top = 136.0
+offset_top = 176.0
 offset_right = 180.0
-offset_bottom = 180.0
+offset_bottom = 220.0
 text = "Save & Connect"
 
 [node name="RetryButton" type="Button" parent="SettingsPanel" unique_id=981234008]
 unique_name_in_owner = true
 layout_mode = 0
 offset_left = 190.0
-offset_top = 136.0
+offset_top = 176.0
 offset_right = 340.0
-offset_bottom = 180.0
+offset_bottom = 220.0
 text = "Reconnect"
 
 [node name="DisconnectButton" type="Button" parent="SettingsPanel" unique_id=981234009]
 unique_name_in_owner = true
 layout_mode = 0
 offset_left = 350.0
-offset_top = 136.0
+offset_top = 176.0
 offset_right = 500.0
-offset_bottom = 180.0
+offset_bottom = 220.0
 text = "Disconnect"
 
 [node name="LayoutSlotsPanel" type="PanelContainer" parent="." unique_id=981234020]
