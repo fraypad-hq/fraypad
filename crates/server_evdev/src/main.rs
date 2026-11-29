@@ -1,14 +1,16 @@
 //! Linux `uinput`/`evdev` UDP server binary for Fraypad.
 
+mod service;
 mod udev;
 mod uinput;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -213,16 +215,32 @@ struct FraypadServer {
     _lock: File,
     core: ServerCore<EvdevBackend>,
     socket: UdpSocket,
+    pair_listener: UnixListener,
     display_host: String,
     port: u16,
     server_key: [u8; 32],
+    current_pin: String,
+    last_pin_rotate: Instant,
+}
+
+impl Drop for FraypadServer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(pair_socket_path());
+    }
+}
+
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|s| !s.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
 fn instance_lock_path() -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|s| !s.is_empty())
-        .map_or_else(std::env::temp_dir, PathBuf::from);
-    dir.join("fraypad.lock")
+    runtime_dir().join("fraypad.lock")
+}
+
+fn pair_socket_path() -> PathBuf {
+    runtime_dir().join("fraypad.sock")
 }
 
 fn acquire_instance_lock() -> Result<File> {
@@ -302,16 +320,7 @@ fn bind_udp_socket(bind_addr: &str, explicit_port: Option<u16>) -> Result<(UdpSo
 }
 
 fn server_key_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|s| !s.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
-        })
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("fraypad").join("server.key")
+    service::config_dir().join("fraypad").join("server.key")
 }
 
 fn load_or_create_server_key(rekey: bool) -> Result<[u8; 32]> {
@@ -358,13 +367,8 @@ fn generate_pin() -> String {
     format!("{n:06}")
 }
 
-fn print_pairing_info(host_display: &str, port: u16, key: &[u8; 32], pin: &str, clear: bool) {
-    if clear && std::io::stdout().is_terminal() {
-        print!("\x1b[3J\x1b[2J\x1b[H");
-        let _ = std::io::stdout().flush();
-        println!("Server listening on {host_display}:{port}");
-    }
-    let uri = format!("fraypad://{host_display}:{port}/{}", encode_base64_url(key));
+fn render_qr_block(host_display: &str, port: u16, key_b64: &str) {
+    let uri = format!("fraypad://{host_display}:{port}/{key_b64}");
     if let Ok(code) = QrCode::new(uri.as_bytes()) {
         let rendered = code
             .render::<unicode::Dense1x2>()
@@ -374,7 +378,79 @@ fn print_pairing_info(host_display: &str, port: u16, key: &[u8; 32], pin: &str, 
             .build();
         println!("\nScan QR in Fraypad (or enter PIN below):\n{rendered}");
     }
+}
+
+fn print_pairing_info(host_display: &str, port: u16, key: &[u8; 32], pin: &str, clear: bool) {
+    if clear && std::io::stdout().is_terminal() {
+        print!("\x1b[3J\x1b[2J\x1b[H");
+        let _ = std::io::stdout().flush();
+        println!("Server listening on {host_display}:{port}");
+    }
+    render_qr_block(host_display, port, &encode_base64_url(key));
     println!("Pairing PIN: {pin} (rotates every 5m)\n");
+}
+
+fn format_pair_payload(
+    host_display: &str,
+    port: u16,
+    key: &[u8; 32],
+    pin: &str,
+    remaining_secs: u64,
+) -> String {
+    format!(
+        "{host_display}\t{port}\t{}\t{pin}\t{remaining_secs}\n",
+        encode_base64_url(key)
+    )
+}
+
+fn parse_pair_payload(raw: &str) -> Result<(String, u16, String, String, u64)> {
+    let parts: Vec<&str> = raw.trim_end_matches(['\r', '\n']).split('\t').collect();
+    if parts.len() != 5 {
+        bail!("Invalid pairing response from running fraypad server");
+    }
+    let port = parts[1]
+        .parse::<u16>()
+        .context("Invalid port in pairing response")?;
+    let remaining_secs = parts[4]
+        .parse::<u64>()
+        .context("Invalid TTL in pairing response")?;
+    Ok((
+        parts[0].to_string(),
+        port,
+        parts[2].to_string(),
+        parts[3].to_string(),
+        remaining_secs,
+    ))
+}
+
+fn show_running_pair_info() -> Result<()> {
+    let sock_path = pair_socket_path();
+    let mut stream = match UnixStream::connect(&sock_path) {
+        Ok(s) => s,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+            bail!(
+                "No running fraypad server found. Start 'fraypad' or 'systemctl --user start fraypad' first."
+            );
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("Failed to connect to {}", sock_path.display()));
+        }
+    };
+
+    let mut raw = String::new();
+    stream
+        .read_to_string(&mut raw)
+        .context("Failed to read pairing info from fraypad server")?;
+    let (host, port, key_b64, pin, remaining_secs) = parse_pair_payload(&raw)?;
+
+    println!("Server listening on {host}:{port}");
+    render_qr_block(&host, port, &key_b64);
+    println!(
+        "Pairing PIN: {pin} (rotates in {}m {:02}s)\n",
+        remaining_secs / 60,
+        remaining_secs % 60
+    );
+    Ok(())
 }
 
 impl FraypadServer {
@@ -431,15 +507,27 @@ impl FraypadServer {
             bind_addr.to_string()
         };
 
+        let sock_path = pair_socket_path();
+        let _ = std::fs::remove_file(&sock_path);
+        let pair_listener = UnixListener::bind(&sock_path)
+            .with_context(|| format!("Failed to bind control socket {}", sock_path.display()))?;
+        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+        pair_listener
+            .set_nonblocking(true)
+            .context("Failed to set control socket non-blocking.")?;
+
         print_pairing_info(&display_host, port, &server_key, &pin, false);
 
         Ok(Self {
             _lock: lock,
             core,
             socket,
+            pair_listener,
             display_host,
             port,
             server_key,
+            current_pin: pin,
+            last_pin_rotate: Instant::now(),
         })
     }
 
@@ -453,19 +541,45 @@ impl FraypadServer {
         }
     }
 
+    fn drain_pair_requests(&self, now: Instant) {
+        let remaining_secs = PIN_ROTATE_INTERVAL
+            .saturating_sub(now.saturating_duration_since(self.last_pin_rotate))
+            .as_secs();
+        let payload = format_pair_payload(
+            &self.display_host,
+            self.port,
+            &self.server_key,
+            &self.current_pin,
+            remaining_secs,
+        );
+
+        loop {
+            match self.pair_listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.write_all(payload.as_bytes());
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    eprintln!("Control socket accept error: {e}");
+                    break;
+                }
+            }
+        }
+    }
+
     fn run(&mut self) -> Result<()> {
         let mut buf = [0u8; 128];
         let interval = self.core.housekeep_interval();
         let mut last_housekeep = Instant::now();
-        let mut last_pin_rotate = Instant::now();
 
         while !SHUTDOWN.load(Ordering::Relaxed) {
             let now = Instant::now();
             let remaining = interval.saturating_sub(now.saturating_duration_since(last_housekeep));
             let timeout = PollTimeout::try_from(remaining.as_millis()).unwrap_or(PollTimeout::MAX);
 
-            let mut poll_fds = Vec::with_capacity(1 + fraypad_server_core::MAX_PLAYERS);
+            let mut poll_fds = Vec::with_capacity(2 + fraypad_server_core::MAX_PLAYERS);
             poll_fds.push(PollFd::new(self.socket.as_fd(), PollFlags::POLLIN));
+            poll_fds.push(PollFd::new(self.pair_listener.as_fd(), PollFlags::POLLIN));
             for pad in self.core.backend().pads.iter().flatten() {
                 poll_fds.push(PollFd::new(pad.as_fd(), PollFlags::POLLIN));
             }
@@ -491,7 +605,7 @@ impl FraypadServer {
                                 .handle_datagram(&buf[..len], src_addr, Instant::now());
                         self.send_replies(&replies);
                     }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(ref e) if e.kind() == ErrorKind::WouldBlock => break,
                     Err(e) => return Err(e).context("UDP read error"),
                 }
             }
@@ -502,9 +616,10 @@ impl FraypadServer {
                 let replies = self.core.housekeep(now);
                 self.send_replies(&replies);
             }
-            if now.duration_since(last_pin_rotate) >= PIN_ROTATE_INTERVAL {
-                last_pin_rotate = now;
+            if now.duration_since(self.last_pin_rotate) >= PIN_ROTATE_INTERVAL {
+                self.last_pin_rotate = now;
                 let new_pin = generate_pin();
+                self.current_pin.clone_from(&new_pin);
                 self.core.set_pairing_pin(Some(new_pin.clone()));
                 print_pairing_info(
                     &self.display_host,
@@ -514,6 +629,7 @@ impl FraypadServer {
                     true,
                 );
             }
+            self.drain_pair_requests(now);
         }
 
         println!("\nShutting down...");
@@ -524,8 +640,11 @@ impl FraypadServer {
 
 enum CliCommand {
     Run(CliArgs),
+    Pair,
     InstallRule { elevated: bool },
     UninstallRule { elevated: bool },
+    InstallService,
+    UninstallService,
 }
 
 struct CliArgs {
@@ -534,6 +653,17 @@ struct CliArgs {
     kbm_enabled: bool,
     discover_enabled: bool,
     rekey: bool,
+}
+
+fn ensure_no_extra_args(subcommand: &str, args: &mut impl Iterator<Item = String>) -> Result<()> {
+    if let Some(arg) = args.next() {
+        if matches!(arg.as_str(), "-h" | "--help") {
+            println!("Usage: fraypad {subcommand}");
+            std::process::exit(0);
+        }
+        bail!("Unknown argument '{arg}' for '{subcommand}'. Pass --help for usage.");
+    }
+    Ok(())
 }
 
 fn parse_elevated_flag(subcommand: &str, args: &mut impl Iterator<Item = String>) -> Result<bool> {
@@ -560,6 +690,11 @@ fn parse_args() -> Result<Option<CliCommand>> {
     let mut args = std::env::args().skip(1).peekable();
 
     match args.peek().map(String::as_str) {
+        Some("pair") => {
+            args.next();
+            ensure_no_extra_args("pair", &mut args)?;
+            return Ok(Some(CliCommand::Pair));
+        }
         Some("install-rule") => {
             args.next();
             let elevated = parse_elevated_flag("install-rule", &mut args)?;
@@ -570,6 +705,16 @@ fn parse_args() -> Result<Option<CliCommand>> {
             let elevated = parse_elevated_flag("uninstall-rule", &mut args)?;
             return Ok(Some(CliCommand::UninstallRule { elevated }));
         }
+        Some("install-service") => {
+            args.next();
+            ensure_no_extra_args("install-service", &mut args)?;
+            return Ok(Some(CliCommand::InstallService));
+        }
+        Some("uninstall-service") => {
+            args.next();
+            ensure_no_extra_args("uninstall-service", &mut args)?;
+            return Ok(Some(CliCommand::UninstallService));
+        }
         _ => {}
     }
 
@@ -577,7 +722,7 @@ fn parse_args() -> Result<Option<CliCommand>> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n       fraypad <COMMAND>\n\nCommands:\n  install-rule     Install udev rule for /dev/uinput access\n  uninstall-rule   Remove the installed /dev/uinput udev rule\n\nOptions:\n  -b, --bind <ADDR>    IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>    UDP port to listen on [default: {DEFAULT_PORT}]\n      --no-kbm         Disable virtual keyboard and mouse (gamepad-only)\n      --gamepad-only   Alias for --no-kbm\n      --no-discover    Disable LAN Discover/Announce broadcasts\n      --rekey          Regenerate the persistent server pairing key\n  -h, --help           Print help\n  -V, --version        Print version",
+                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n       fraypad <COMMAND>\n\nCommands:\n  pair               Print QR code and pairing PIN for the running server\n  install-rule       Install udev rule for /dev/uinput access\n  uninstall-rule     Remove the installed /dev/uinput udev rule\n  install-service    Install and enable systemd user service\n  uninstall-service  Disable and remove systemd user service\n\nOptions:\n  -b, --bind <ADDR>    IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>    UDP port to listen on [default: {DEFAULT_PORT}]\n      --no-kbm         Disable virtual keyboard and mouse (gamepad-only)\n      --gamepad-only   Alias for --no-kbm\n      --no-discover    Disable LAN Discover/Announce broadcasts\n      --rekey          Regenerate the persistent server pairing key\n  -h, --help           Print help\n  -V, --version        Print version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(None);
@@ -624,8 +769,11 @@ fn main() -> Result<()> {
     };
 
     match cmd {
+        CliCommand::Pair => show_running_pair_info(),
         CliCommand::InstallRule { elevated } => udev::install_rule(elevated),
         CliCommand::UninstallRule { elevated } => udev::uninstall_rule(elevated),
+        CliCommand::InstallService => service::install_service(),
+        CliCommand::UninstallService => service::uninstall_service(),
         CliCommand::Run(cli) => {
             // SAFETY: `handle_shutdown` only performs an async-signal-safe atomic store.
             unsafe {
@@ -642,5 +790,28 @@ fn main() -> Result<()> {
             )?
             .run()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_payload_round_trips() {
+        let key = [0x42u8; 32];
+        let raw = format_pair_payload("192.168.1.50", 54321, &key, "042918", 275);
+        let (host, port, key_b64, pin, ttl) = parse_pair_payload(&raw).unwrap();
+        assert_eq!(host, "192.168.1.50");
+        assert_eq!(port, 54321);
+        assert_eq!(key_b64, encode_base64_url(&key));
+        assert_eq!(pin, "042918");
+        assert_eq!(ttl, 275);
+    }
+
+    #[test]
+    fn parse_pair_payload_rejects_malformed_input() {
+        assert!(parse_pair_payload("192.168.1.50\t54321\n").is_err());
+        assert!(parse_pair_payload("host\tnotaport\tkey\t123456\t10\n").is_err());
     }
 }
