@@ -1,0 +1,11 @@
+Fraypad turns your Android phone into a low-latency wireless Xbox 360 controller, multi-touch trackpad, and keyboard for Linux PCs.
+
+Features:
+- Virtual Xbox 360 gamepad with dual analog sticks (tap for L3/R3), swipeable D-pad and ABXY face buttons, analog/digital triggers, and force-feedback rumble.
+- Gyro controls with selectable target stick (left or right), axis mode (X, Y, or 360), Roll or Yaw style, and per-axis sensitivity.
+- Multi-touch trackpad (tap to left-click, two-finger tap to right-click, two-finger drag to scroll) and QWERTY keyboard mode.
+- Drag-and-resize layout editor with named layout slots and JSON import/export.
+- Authenticated, ChaCha20-Poly1305 encrypted UDP transport with X25519 QR code and 6-digit PIN pairing, LAN discovery, and automatic reconnect.
+- 100% FOSS QR scanner using CameraX and ZXing (no Google Play Services).
+
+Requires the companion fraypad server running on your Linux PC (available via .deb, .rpm, AUR fraypad-bin, cargo install fraypad, or GitHub Releases).

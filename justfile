@@ -84,6 +84,11 @@ publish notes_file="":
         echo "error: version mismatch: Cargo.toml={{version}} vs build.gradle.kts=$android_ver" >&2
         exit 1
     fi
+    version_code="$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' kmp/composeApp/build.gradle.kts | head -n 1)"
+    if [[ ! -f "fastlane/metadata/android/en-US/changelogs/$version_code.txt" ]]; then
+        echo "error: missing fastlane changelog: fastlane/metadata/android/en-US/changelogs/$version_code.txt" >&2
+        exit 1
+    fi
 
     # 2. Run all checks and build release artifacts
     just check release

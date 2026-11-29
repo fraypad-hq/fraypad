@@ -1,0 +1,3 @@
+- Brightened the app icon with a steel background for better visibility on Android launchers.
+- Added fraypad install-service, uninstall-service, and pair commands on the Linux server.
+- Added fraypad install-rule / uninstall-rule and .deb, .rpm, and AUR server packages.
