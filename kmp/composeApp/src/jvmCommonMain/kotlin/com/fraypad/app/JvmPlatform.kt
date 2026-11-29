@@ -3,6 +3,7 @@ package com.fraypad.app
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import kotlin.concurrent.thread
@@ -49,6 +50,22 @@ internal class JvmUdpSocket : UdpSocketHandle {
     override fun close() {
         socket.close()
     }
+}
+
+internal fun jvmBroadcastAddresses(): List<String> {
+    val addrs = LinkedHashSet<String>()
+    addrs.add("255.255.255.255")
+    runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+        for (iface in ifaces) {
+            if (!iface.isUp || iface.isLoopback) continue
+            for (ia in iface.interfaceAddresses) {
+                val bcast = ia.broadcast?.hostAddress ?: continue
+                addrs.add(bcast)
+            }
+        }
+    }
+    return addrs.toList()
 }
 
 internal fun createJvmSignal(): ThreadSignal = object : ThreadSignal {

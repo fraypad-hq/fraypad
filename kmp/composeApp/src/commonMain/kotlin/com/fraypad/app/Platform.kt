@@ -19,6 +19,7 @@ interface ThreadSignal {
 
 interface PlatformServices {
     fun openUdpSocket(): UdpSocketHandle
+    fun broadcastAddresses(): List<String> = listOf("255.255.255.255")
     fun createSignal(): ThreadSignal
     fun rumble(strong: Int, weak: Int, durationMs: Int)
     fun hapticTap(durationMs: Int)

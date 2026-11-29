@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +62,12 @@ internal fun SettingsOverlay(
     var text by remember(initialServer) { mutableStateOf(initialServer) }
     var showServerPicker by remember { mutableStateOf(false) }
     var manualEntry by remember { mutableStateOf(false) }
+
+    LaunchedEffect(discoveredServers, manualEntry) {
+        if (!manualEntry && discoveredServers.size == 1) {
+            text = discoveredServers.first().address
+        }
+    }
 
     Box(
         modifier = Modifier

@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,6 +29,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun App(platform: PlatformServices = remember { createPlatformServices() }) {
@@ -75,6 +78,28 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
     LaunchedEffect(showSettings) {
         if (showSettings && !client.hasScannedLan && !client.discoveryScanning) {
             client.scanLan()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (savedServer == null) return@LaunchedEffect
+        delay(1500)
+        if (client.connState != ConnState.Connecting) return@LaunchedEffect
+        client.scanLan()
+        snapshotFlow { client.discoveryScanning }.first { !it }
+        if (client.connState != ConnState.Connecting) return@LaunchedEffect
+        val savedName = platform.loadSetting("server_name")
+        val servers = client.discoveredServers
+        val match = servers.firstOrNull { !savedName.isNullOrBlank() && it.name == savedName }
+            ?: servers.singleOrNull()
+        if (match != null && match.address != serverAddr) {
+            serverAddr = match.address
+            platform.saveSetting("server_addr", match.address)
+            if (match.name.isNotBlank()) {
+                platform.saveSetting("server_name", match.name)
+            }
+            client.setServer(match.address)
+            client.connect()
         }
     }
 
@@ -241,6 +266,9 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                     if (clean.isNotEmpty()) {
                         serverAddr = clean
                         platform.saveSetting("server_addr", clean)
+                        client.discoveredServers.firstOrNull { it.address == clean }?.name
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { platform.saveSetting("server_name", it) }
                         client.setServer(clean)
                         client.connect()
                         showSettings = false
@@ -251,6 +279,9 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                     if (clean.isNotEmpty()) {
                         serverAddr = clean
                         platform.saveSetting("server_addr", clean)
+                        client.discoveredServers.firstOrNull { it.address == clean }?.name
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { platform.saveSetting("server_name", it) }
                     }
                     client.setServer(serverAddr)
                     client.connect()

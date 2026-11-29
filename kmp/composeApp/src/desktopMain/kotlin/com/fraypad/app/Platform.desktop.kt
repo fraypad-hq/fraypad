@@ -14,6 +14,8 @@ class DesktopPlatformServices : PlatformServices {
 
     override fun openUdpSocket(): UdpSocketHandle = JvmUdpSocket()
 
+    override fun broadcastAddresses(): List<String> = jvmBroadcastAddresses()
+
     override fun createSignal(): ThreadSignal = createJvmSignal()
 
     override fun rumble(strong: Int, weak: Int, durationMs: Int) = Unit

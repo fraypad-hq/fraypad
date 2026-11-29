@@ -101,8 +101,11 @@ class FraypadClient(private val platform: PlatformServices) {
                 try {
                     sock.setBroadcast(true)
                     val probe = Protocol.Packet(Protocol.Kind.Discover).toBytes()
-                    for (offset in 0 until portCount) {
-                        sock.send("255.255.255.255", basePort + offset, probe)
+                    val targets = platform.broadcastAddresses().ifEmpty { listOf("255.255.255.255") }
+                    for (target in targets) {
+                        for (offset in 0 until portCount) {
+                            runCatching { sock.send(target, basePort + offset, probe) }
+                        }
                     }
                     val deadline = platform.currentTimeMs() + timeoutMs
                     while (true) {
