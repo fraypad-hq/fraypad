@@ -4,6 +4,11 @@
 
 # Fraypad
 
+<p>
+  <a href="https://github.com/fraypad-hq/fraypad/releases"><img src="https://img.shields.io/github/v/release/fraypad-hq/fraypad?style=for-the-badge" alt="GitHub Release" /></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.fraypad.app%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Ffraypad-hq%2Ffraypad%22%7D"><img src="https://img.shields.io/badge/Get_it_on-Obtainium-7D5260?style=for-the-badge" alt="Get it on Obtainium" /></a>
+</p>
+
 Turn your phone into a wireless Xbox 360 controller, trackpad, and keyboard for Linux.
 
 A lightweight Rust server on your PC receives 16-byte UDP packets from the phone app and creates virtual `uinput` devices spoofed as Microsoft Xbox 360 controllers (plus a shared keyboard/mouse), so games pick them up with zero extra configuration.
