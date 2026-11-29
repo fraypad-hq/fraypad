@@ -196,20 +196,22 @@ fun GamepadCanvas(
                                         break
                                     }
                                 }
-                            } else if (ch.pressed && editDragUnit != null) {
-                                val u = editDragUnit!!
-                                val delta = ch.position - ch.previousPosition
-                                if (editResizing) {
-                                    u.scale = (u.scale + (delta.x + delta.y) * (0.004f / density)).coerceIn(0.6f, 1.6f)
-                                } else {
-                                    u.centreX = (u.centreX + delta.x / w).coerceIn(0.05f, 0.95f)
-                                    u.centreY = (u.centreY + delta.y / h).coerceIn(0.05f, 0.95f)
+                            } else {
+                                val dragUnit = editDragUnit
+                                if (ch.pressed && dragUnit != null) {
+                                    val delta = ch.position - ch.previousPosition
+                                    if (editResizing) {
+                                        dragUnit.scale = (dragUnit.scale + (delta.x + delta.y) * (0.004f / density)).coerceIn(0.6f, 1.6f)
+                                    } else {
+                                        dragUnit.centreX = (dragUnit.centreX + delta.x / w).coerceIn(0.05f, 0.95f)
+                                        dragUnit.centreY = (dragUnit.centreY + delta.y / h).coerceIn(0.05f, 0.95f)
+                                    }
+                                    redrawTick++
+                                } else if (!ch.pressed && dragUnit != null) {
+                                    editDragUnit = null
+                                    onLayoutChanged()
+                                    redrawTick++
                                 }
-                                redrawTick++
-                            } else if (!ch.pressed && editDragUnit != null) {
-                                editDragUnit = null
-                                onLayoutChanged()
-                                redrawTick++
                             }
                             continue
                         }

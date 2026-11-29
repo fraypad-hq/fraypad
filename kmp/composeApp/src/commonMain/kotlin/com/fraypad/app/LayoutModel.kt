@@ -134,17 +134,88 @@ class LayoutStore(private val platform: PlatformServices) {
     }
 
     private fun applyJson(units: List<LayoutUnitState>, json: String) {
-        val entryRegex = Regex(""""([a-z_]+)"\s*:\s*\{\s*"centre"\s*:\s*\[\s*([0-9eE.+\-]+)\s*,\s*([0-9eE.+\-]+)\s*\]\s*,\s*"scale"\s*:\s*([0-9eE.+\-]+)\s*\}""")
-        for (m in entryRegex.findAll(json)) {
-            val key = m.groupValues[1]
-            val cx = m.groupValues[2].toFloatOrNull() ?: continue
-            val cy = m.groupValues[3].toFloatOrNull() ?: continue
-            val sc = m.groupValues[4].toFloatOrNull() ?: continue
+        val scanner = JsonScanner(json)
+        if (!scanner.consume('{')) return
+        while (scanner.hasMore()) {
+            scanner.skipWhitespace()
+            if (scanner.consume('}')) break
+            val key = scanner.readString() ?: break
+            if (!scanner.consume(':')) break
+            val entry = scanner.readUnitObject() ?: break
+            val (cx, cy, sc) = entry
             units.firstOrNull { it.key == key }?.let {
                 it.centreX = min(0.95f, max(0.05f, cx))
                 it.centreY = min(0.95f, max(0.05f, cy))
                 it.scale = min(1.6f, max(0.6f, sc))
             }
+            scanner.consume(',')
         }
+    }
+}
+
+private class JsonScanner(private val s: String) {
+    private var i = 0
+
+    fun hasMore(): Boolean {
+        skipWhitespace()
+        return i < s.length
+    }
+
+    fun skipWhitespace() {
+        while (i < s.length && s[i].isWhitespace()) i++
+    }
+
+    fun consume(ch: Char): Boolean {
+        skipWhitespace()
+        if (i < s.length && s[i] == ch) {
+            i++
+            return true
+        }
+        return false
+    }
+
+    fun readString(): String? {
+        if (!consume('"')) return null
+        val start = i
+        while (i < s.length && s[i] != '"') {
+            if (s[i] == '\\' && i + 1 < s.length) i += 2 else i++
+        }
+        if (i >= s.length) return null
+        return s.substring(start, i++)
+    }
+
+    fun readFloat(): Float? {
+        skipWhitespace()
+        val start = i
+        while (i < s.length && s[i] in "0123456789eE.+-") i++
+        return if (i > start) s.substring(start, i).toFloatOrNull() else null
+    }
+
+    fun readUnitObject(): Triple<Float, Float, Float>? {
+        if (!consume('{')) return null
+        var cx: Float? = null
+        var cy: Float? = null
+        var sc: Float? = null
+        while (hasMore()) {
+            if (consume('}')) break
+            val field = readString() ?: return null
+            if (!consume(':')) return null
+            when (field) {
+                "centre" -> {
+                    if (!consume('[')) return null
+                    cx = readFloat() ?: return null
+                    if (!consume(',')) return null
+                    cy = readFloat() ?: return null
+                    if (!consume(']')) return null
+                }
+                "scale" -> sc = readFloat() ?: return null
+                else -> return null
+            }
+            consume(',')
+        }
+        val x = cx ?: return null
+        val y = cy ?: return null
+        val scale = sc ?: return null
+        return Triple(x, y, scale)
     }
 }

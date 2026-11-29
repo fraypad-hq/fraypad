@@ -39,6 +39,8 @@ class FraypadClient(private val platform: PlatformServices) {
         private set
     var hasScannedLan by mutableStateOf(false)
         private set
+    var discoveryError by mutableStateOf<String?>(null)
+        private set
     var discoveredServers by mutableStateOf<List<DiscoveredServer>>(emptyList())
         private set
 
@@ -71,15 +73,22 @@ class FraypadClient(private val platform: PlatformServices) {
         if (discoveryScanning) return
         Snapshot.withMutableSnapshot {
             discoveryScanning = true
+            discoveryError = null
         }
         platform.spawnDaemon("fraypad-discover") {
             val found = LinkedHashMap<String, DiscoveredServer>()
-            val sock = runCatching { platform.openUdpSocket() }.getOrNull()
+            var scanErr: String? = null
+            val sock = try {
+                platform.openUdpSocket()
+            } catch (e: Exception) {
+                scanErr = e.message ?: "Failed to open UDP socket"
+                null
+            }
             if (sock != null) {
                 try {
                     sock.setBroadcast(true)
                     val probe = Protocol.Packet(Protocol.Kind.Discover).toBytes()
-                    runCatching { sock.send("255.255.255.255", port, probe) }
+                    sock.send("255.255.255.255", port, probe)
                     val deadline = platform.currentTimeMs() + timeoutMs
                     while (true) {
                         val remaining = (deadline - platform.currentTimeMs()).toInt()
@@ -94,6 +103,8 @@ class FraypadClient(private val platform: PlatformServices) {
                         )
                         found[srv.address] = srv
                     }
+                } catch (e: Exception) {
+                    scanErr = e.message ?: "LAN scan failed"
                 } finally {
                     runCatching { sock.close() }
                 }
@@ -101,6 +112,7 @@ class FraypadClient(private val platform: PlatformServices) {
             val list = found.values.toList()
             Snapshot.withMutableSnapshot {
                 discoveredServers = list
+                discoveryError = scanErr
                 hasScannedLan = true
                 discoveryScanning = false
             }

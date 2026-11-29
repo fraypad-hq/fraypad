@@ -22,7 +22,16 @@ kotlin {
     }
 
     sourceSets {
-        val desktopMain = getByName("desktopMain")
+        val commonMain by getting
+        val jvmCommonMain by creating {
+            dependsOn(commonMain)
+        }
+        val androidMain by getting {
+            dependsOn(jvmCommonMain)
+        }
+        val desktopMain by getting {
+            dependsOn(jvmCommonMain)
+        }
 
         commonMain.dependencies {
             implementation(compose.runtime)
