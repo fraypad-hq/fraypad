@@ -263,6 +263,13 @@ impl<B: Backend> ServerCore<B> {
         self.server_name_len = u8::try_from(truncated.len()).unwrap_or(0);
     }
 
+    /// Builder-style variant of [`Self::set_server_name`].
+    #[must_use]
+    pub fn with_server_name(mut self, name: &str) -> Self {
+        self.set_server_name(name);
+        self
+    }
+
     /// Returns a shared reference to the underlying [`Backend`].
     #[must_use]
     pub const fn backend(&self) -> &B {
