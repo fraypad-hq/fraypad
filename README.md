@@ -18,12 +18,9 @@ A lightweight Rust server on your PC receives 16-byte UDP packets from the phone
   <img src="assets/keyboard-view.png" alt="Fraypad keyboard and trackpad view" width="49%" />
 </p>
 
-```mermaid
-flowchart LR
-    Phone["Phone (KMP app), kmp/composeApp"] -->|"UDP :54321 (inputs, discover)"| Server["PC (fraypad server), crates/server_evdev"]
-    Server -->|"handshake, pong, rumble, announce"| Phone
-    Server -->|"uinput"| Devices["4x virtual X360 pad + MouseBoard"]
-```
+<p align="center">
+  <img src="assets/architecture.svg" alt="Fraypad architecture" width="100%" />
+</p>
 
 ## Quick start
 

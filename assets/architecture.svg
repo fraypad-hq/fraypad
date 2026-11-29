@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 164" width="920" height="164" role="img" aria-label="Fraypad architecture: Phone KMP app communicates over UDP port 54321 with the PC fraypad server, which creates 4 virtual Xbox 360 gamepads and a virtual keyboard and mouse via uinput.">
+  <defs>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#47C766"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#5B9BF8"/>
+    </marker>
+    <style>
+      .card { fill: #151922; stroke: #333D52; stroke-width: 1.5; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 14px; font-weight: 600; fill: #E6ECF5; }
+      .sub { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: #8C98AD; }
+      .pill { fill: #1B2230; stroke: #333D52; stroke-width: 1; }
+      .edge { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; fill: #CBD5E1; }
+    </style>
+  </defs>
+
+  <!-- Phone card -->
+  <rect class="card" x="12" y="38" width="180" height="88" rx="10"/>
+  <text class="title" x="102" y="75" text-anchor="middle">Phone (KMP app)</text>
+  <text class="sub" x="102" y="98" text-anchor="middle">kmp/composeApp</text>
+
+  <!-- Server card -->
+  <rect class="card" x="456" y="38" width="192" height="88" rx="10"/>
+  <text class="title" x="552" y="75" text-anchor="middle">PC (fraypad server)</text>
+  <text class="sub" x="552" y="98" text-anchor="middle">crates/server_evdev</text>
+
+  <!-- Devices card -->
+  <rect class="card" x="728" y="38" width="180" height="88" rx="10"/>
+  <text class="title" x="818" y="75" text-anchor="middle">Virtual devices</text>
+  <text class="sub" x="818" y="98" text-anchor="middle">4x X360 pad + KBM</text>
+
+  <!-- Phone -> Server -->
+  <line x1="198" y1="62" x2="446" y2="62" stroke="#47C766" stroke-width="2" marker-end="url(#arrow-green)"/>
+  <rect class="pill" x="219" y="28" width="210" height="24" rx="6"/>
+  <text class="edge" x="324" y="44" text-anchor="middle">UDP :54321 (inputs, discover)</text>
+
+  <!-- Server -> Phone -->
+  <line x1="450" y1="102" x2="202" y2="102" stroke="#5B9BF8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <rect class="pill" x="204" y="112" width="240" height="24" rx="6"/>
+  <text class="edge" x="324" y="128" text-anchor="middle">handshake, pong, rumble, announce</text>
+
+  <!-- Server -> Devices -->
+  <line x1="654" y1="82" x2="718" y2="82" stroke="#47C766" stroke-width="2" marker-end="url(#arrow-green)"/>
+  <rect class="pill" x="662" y="48" width="52" height="24" rx="6"/>
+  <text class="edge" x="688" y="64" text-anchor="middle">uinput</text>
+</svg>
