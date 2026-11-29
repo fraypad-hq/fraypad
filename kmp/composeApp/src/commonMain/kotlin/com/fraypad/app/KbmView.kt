@@ -49,6 +49,7 @@ private data class KeyDef(
     val code: Int,
     val weight: Float = 1f,
     val isFnToggle: Boolean = false,
+    val shiftLabel: String? = null,
 )
 
 private val FN_ROW_FKEYS = listOf(
@@ -69,26 +70,31 @@ private val FN_ROW_NAV = listOf(
 
 private val MAIN_QWERTY_ROWS: List<List<KeyDef>> = listOf(
     listOf(
-        KeyDef("`", 41), KeyDef("1", 2), KeyDef("2", 3), KeyDef("3", 4), KeyDef("4", 5),
-        KeyDef("5", 6), KeyDef("6", 7), KeyDef("7", 8), KeyDef("8", 9), KeyDef("9", 10),
-        KeyDef("0", 11), KeyDef("-", 12), KeyDef("=", 13), KeyDef("Bksp", 14, 1.8f),
+        KeyDef("`", 41, shiftLabel = "~"), KeyDef("1", 2, shiftLabel = "!"), KeyDef("2", 3, shiftLabel = "@"),
+        KeyDef("3", 4, shiftLabel = "#"), KeyDef("4", 5, shiftLabel = "$"), KeyDef("5", 6, shiftLabel = "%"),
+        KeyDef("6", 7, shiftLabel = "^"), KeyDef("7", 8, shiftLabel = "&"), KeyDef("8", 9, shiftLabel = "*"),
+        KeyDef("9", 10, shiftLabel = "("), KeyDef("0", 11, shiftLabel = ")"), KeyDef("-", 12, shiftLabel = "_"),
+        KeyDef("=", 13, shiftLabel = "+"), KeyDef("Bksp", 14, 1.8f),
     ),
     listOf(
         KeyDef("Tab", 15, 1.4f), KeyDef("Q", 16), KeyDef("W", 17), KeyDef("E", 18),
         KeyDef("R", 19), KeyDef("T", 20), KeyDef("Y", 21), KeyDef("U", 22),
-        KeyDef("I", 23), KeyDef("O", 24), KeyDef("P", 25), KeyDef("[", 26), KeyDef("]", 27),
-        KeyDef("\\", 43, 1.3f),
+        KeyDef("I", 23), KeyDef("O", 24), KeyDef("P", 25),
+        KeyDef("[", 26, shiftLabel = "{"), KeyDef("]", 27, shiftLabel = "}"),
+        KeyDef("\\", 43, 1.3f, shiftLabel = "|"),
     ),
     listOf(
         KeyDef("Caps", 58, 1.65f), KeyDef("A", 30), KeyDef("S", 31), KeyDef("D", 32),
         KeyDef("F", 33), KeyDef("G", 34), KeyDef("H", 35), KeyDef("J", 36),
-        KeyDef("K", 37), KeyDef("L", 38), KeyDef(";", 39), KeyDef("'", 40),
+        KeyDef("K", 37), KeyDef("L", 38),
+        KeyDef(";", 39, shiftLabel = ":"), KeyDef("'", 40, shiftLabel = "\""),
         KeyDef("Enter", 28, 2.0f),
     ),
     listOf(
         KeyDef("Shift", 42, 2.0f), KeyDef("Z", 44), KeyDef("X", 45), KeyDef("C", 46),
         KeyDef("V", 47), KeyDef("B", 48), KeyDef("N", 49), KeyDef("M", 50),
-        KeyDef(",", 51), KeyDef(".", 52), KeyDef("/", 53), KeyDef("Shift", 54, 2.0f),
+        KeyDef(",", 51, shiftLabel = "<"), KeyDef(".", 52, shiftLabel = ">"),
+        KeyDef("/", 53, shiftLabel = "?"), KeyDef("Shift", 54, 2.0f),
     ),
     listOf(
         KeyDef("Ctrl", 29, 1.3f), KeyDef("Super", 125, 1.2f), KeyDef("Alt", 56, 1.2f),
@@ -261,6 +267,7 @@ private fun KeyboardCanvas(
     val modTapCandidate = remember { HashMap<Int, Boolean>() }
     val modLastTapMs = remember { HashMap<Int, Long>() }
     var showNavStrip by remember { mutableStateOf(false) }
+    var capsLockOn by remember { mutableStateOf(false) }
     var redrawTick by remember { mutableIntStateOf(0) }
 
     fun currentRows(): List<List<KeyDef>> =
@@ -347,6 +354,9 @@ private fun KeyboardCanvas(
                                             }
                                         }
                                     } else {
+                                        if (key.code == 58) {
+                                            capsLockOn = !capsLockOn
+                                        }
                                         for (m in modTapCandidate.keys.toList()) {
                                             modTapCandidate[m] = false
                                         }
@@ -434,38 +444,73 @@ private fun KeyboardCanvas(
         @Suppress("UNUSED_EXPRESSION")
         redrawTick
         rebuildLayout(size.width, size.height, density)
+        val shiftActive = (keyRefCount[42] ?: 0) > 0 || (keyRefCount[54] ?: 0) > 0
         for ((k, rect) in keyRects) {
             val active = k.code >= 0 && (keyRefCount[k.code] ?: 0) > 0
             val modState = modStates[k.code] ?: ModState.OFF
+            val isCapsActive = k.code == 58 && capsLockOn
             val bg = when {
                 k.isFnToggle -> Color(0xFF1F2B3D)
-                modState == ModState.LOCKED -> Color(0xFF1F3D2B)
+                modState == ModState.LOCKED || isCapsActive -> Color(0xFF1F3D2B)
                 active || modState == ModState.ONE_SHOT -> Color(0xFF2B3345)
                 else -> Color(0xF0171A21)
             }
             val border = when {
-                modState == ModState.LOCKED -> Color(0xFF47C766)
+                modState == ModState.LOCKED || isCapsActive -> Color(0xFF47C766)
                 active || modState == ModState.ONE_SHOT -> Color(0xFF6688CC)
                 else -> Color(0xD9333B4D)
             }
             drawRoundRect(bg, rect.topLeft, rect.size, CornerRadius(8f, 8f))
             drawRoundRect(border, rect.topLeft, rect.size, CornerRadius(8f, 8f), style = Stroke(1.5f))
+
             val fontSize = max(9f, (rect.height * 0.34f) / density).sp
+            val displayLabel = if (k.label.length == 1 && k.label[0] in 'A'..'Z') {
+                if (shiftActive xor capsLockOn) k.label else k.label.lowercase()
+            } else {
+                k.label
+            }
+            val primaryColor = when {
+                k.shiftLabel != null && shiftActive -> Color(0xFF6B7485)
+                active -> Color.White
+                else -> Color(0xFFE0E7F2)
+            }
             val measured = textMeasurer.measure(
-                k.label,
+                displayLabel,
                 TextStyle(
-                    color = if (active) Color.White else Color(0xFFE0E7F2),
+                    color = primaryColor,
                     fontSize = fontSize,
                     fontWeight = FontWeight.Medium,
                 ),
             )
+            val yOffset = if (k.shiftLabel != null) rect.height * 0.08f else 0f
             drawText(
                 measured,
                 topLeft = Offset(
                     rect.center.x - measured.size.width * 0.5f,
-                    rect.center.y - measured.size.height * 0.5f,
+                    rect.center.y + yOffset - measured.size.height * 0.5f,
                 ),
             )
+
+            val shiftGlyph = k.shiftLabel
+            if (shiftGlyph != null) {
+                val shiftSize = max(7f, (rect.height * 0.22f) / density).sp
+                val shiftMeasured = textMeasurer.measure(
+                    shiftGlyph,
+                    TextStyle(
+                        color = if (shiftActive) Color.White else Color(0xFF6B7485),
+                        fontSize = shiftSize,
+                        fontWeight = if (shiftActive) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                )
+                val pad = 4f * density
+                drawText(
+                    shiftMeasured,
+                    topLeft = Offset(
+                        rect.right - shiftMeasured.size.width - pad,
+                        rect.top + pad,
+                    ),
+                )
+            }
         }
     }
 }

@@ -55,7 +55,7 @@ screenshots:
     #!/usr/bin/env bash
     set -euo pipefail
     {{_java21}}
-    ./kmp/gradlew -p kmp :composeApp:desktopTest -Dfraypad.generateScreenshots=true --tests com.fraypad.app.ScreenshotGeneratorTest
+    ./kmp/gradlew -p kmp :composeApp:desktopTest -Dfraypad.generateScreenshots=true --tests com.fraypad.app.ScreenshotGeneratorTest --rerun-tasks
 
 # Build Linux server + Android APK release artifacts into dist/
 release: apk
