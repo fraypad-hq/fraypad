@@ -52,4 +52,20 @@ class ProtocolTest {
         bad[0] = 0
         assertNull(Protocol.Packet.fromBytes(bad))
     }
+
+    @Test
+    fun parseAnnounceDecodesHeaderAndName() {
+        val header = Protocol.Packet(
+            kind = Protocol.Kind.Announce,
+            playerId = 2,
+            value = 54321,
+        ).toBytes()
+        val name = "fraypad-box".encodeToByteArray()
+        val datagram = header + name
+        val info = Protocol.parseAnnounce(datagram)
+        assertNotNull(info)
+        assertEquals(2, info.activeSlots)
+        assertEquals(54321, info.port)
+        assertEquals("fraypad-box", info.name)
+    }
 }

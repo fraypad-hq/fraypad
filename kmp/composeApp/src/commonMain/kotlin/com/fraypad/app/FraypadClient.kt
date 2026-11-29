@@ -13,6 +13,15 @@ enum class ConnState {
     Connected,
 }
 
+data class DiscoveredServer(
+    val host: String,
+    val port: Int,
+    val name: String,
+    val activeSlots: Int,
+) {
+    val address: String get() = "$host:$port"
+}
+
 class FraypadClient(private val platform: PlatformServices) {
     var connState by mutableStateOf(ConnState.Disconnected)
         private set
@@ -25,6 +34,12 @@ class FraypadClient(private val platform: PlatformServices) {
     var statusIsError by mutableStateOf(false)
         private set
     var openSettingsRequested by mutableStateOf(false)
+        private set
+    var discoveryScanning by mutableStateOf(false)
+        private set
+    var hasScannedLan by mutableStateOf(false)
+        private set
+    var discoveredServers by mutableStateOf<List<DiscoveredServer>>(emptyList())
         private set
 
     private var host: String = "127.0.0.1"
@@ -50,6 +65,46 @@ class FraypadClient(private val platform: PlatformServices) {
 
     fun consumeOpenSettings() {
         openSettingsRequested = false
+    }
+
+    fun scanLan(port: Int = Protocol.DEFAULT_PORT, timeoutMs: Int = 1200) {
+        if (discoveryScanning) return
+        Snapshot.withMutableSnapshot {
+            discoveryScanning = true
+        }
+        platform.spawnDaemon("fraypad-discover") {
+            val found = LinkedHashMap<String, DiscoveredServer>()
+            val sock = runCatching { platform.openUdpSocket() }.getOrNull()
+            if (sock != null) {
+                try {
+                    sock.setBroadcast(true)
+                    val probe = Protocol.Packet(Protocol.Kind.Discover).toBytes()
+                    runCatching { sock.send("255.255.255.255", port, probe) }
+                    val deadline = platform.currentTimeMs() + timeoutMs
+                    while (true) {
+                        val remaining = (deadline - platform.currentTimeMs()).toInt()
+                        if (remaining <= 0) break
+                        val dgram = sock.receiveFrom(remaining.coerceAtMost(250)) ?: continue
+                        val info = Protocol.parseAnnounce(dgram.data) ?: continue
+                        val srv = DiscoveredServer(
+                            host = dgram.senderHost,
+                            port = info.port,
+                            name = info.name,
+                            activeSlots = info.activeSlots,
+                        )
+                        found[srv.address] = srv
+                    }
+                } finally {
+                    runCatching { sock.close() }
+                }
+            }
+            val list = found.values.toList()
+            Snapshot.withMutableSnapshot {
+                discoveredServers = list
+                hasScannedLan = true
+                discoveryScanning = false
+            }
+        }
     }
 
     fun setServer(addr: String) {
@@ -174,6 +229,10 @@ class FraypadClient(private val platform: PlatformServices) {
     fun sendStickLeft(x: Float, y: Float) {
         sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_X, scaleAxis(x))
         sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_Y, scaleAxis(y))
+    }
+
+    fun sendStickLeftX(x: Float) {
+        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_X, scaleAxis(x))
     }
 
     fun sendStickRight(x: Float, y: Float) {

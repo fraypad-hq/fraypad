@@ -30,6 +30,9 @@ object LayoutDefaults {
         Def("right_stick", "R Stick", 0.245f, 0.915f, 0.825f),
         Def("dpad", "D-pad", 0.088f, 0.085f, 0.835f),
         Def("face", "Face", 0.155f, 0.795f, 0.520f),
+        Def("left_shoulders", "LT / LB", 0.155f, 0.134f, 0.1025f),
+        Def("right_shoulders", "RB / RT", 0.155f, 0.866f, 0.1025f),
+        Def("menu", "Menu", 0.155f, 0.500f, 0.1025f),
     )
 
     fun createDefaultUnits(): List<LayoutUnitState> =

@@ -195,7 +195,19 @@ impl FraypadServer {
         println!("Welcome to Fraypad server! Building virtual devices...");
 
         let backend = EvdevBackend::new()?;
-        let core = ServerCore::new(backend, Config::default());
+        let mut core = ServerCore::new(
+            backend,
+            Config {
+                listen_port: port,
+                ..Config::default()
+            },
+        );
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "fraypad-linux".to_string());
+        core.set_server_name(&host);
 
         let addr = format!("{bind_addr}:{port}");
         let socket = UdpSocket::bind(&addr)
@@ -209,8 +221,9 @@ impl FraypadServer {
     }
 
     fn send_replies(&self, replies: &[Reply]) {
+        let mut buf = [0u8; fraypad_protocol::MAX_ANNOUNCE_SIZE];
         for reply in replies {
-            let _ = self.socket.send_to(&reply.packet.to_bytes(), reply.to);
+            let _ = self.socket.send_to(reply.write_bytes(&mut buf), reply.to);
         }
     }
 

@@ -30,18 +30,25 @@ private class DesktopUdpSocket : UdpSocketHandle {
         socket.send(DatagramPacket(data, data.size, addr, port))
     }
 
-    override fun receive(timeoutMs: Int): ByteArray? {
+    override fun receive(timeoutMs: Int): ByteArray? = receiveFrom(timeoutMs)?.data
+
+    override fun receiveFrom(timeoutMs: Int): ReceivedDatagram? {
         socket.soTimeout = timeoutMs
         val buf = ByteArray(64)
         val pkt = DatagramPacket(buf, buf.size)
         return try {
             socket.receive(pkt)
-            buf.copyOf(pkt.length)
+            val sender = pkt.address?.hostAddress ?: return null
+            ReceivedDatagram(sender, buf.copyOf(pkt.length))
         } catch (_: SocketTimeoutException) {
             null
         } catch (_: Exception) {
             null
         }
+    }
+
+    override fun setBroadcast(enabled: Boolean) {
+        socket.broadcast = enabled
     }
 
     override fun close() {

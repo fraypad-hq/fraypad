@@ -29,7 +29,10 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use fraypad_protocol::{Packet, PacketKind, RejectReason, codes};
+use fraypad_protocol::{
+    MAX_ANNOUNCE_NAME_LEN, MAX_ANNOUNCE_SIZE, PACKET_SIZE, Packet, PacketKind, RejectReason, codes,
+    truncate_utf8,
+};
 
 /// Maximum number of concurrent gamepad slots supported by the protocol.
 pub const MAX_PLAYERS: usize = 4;
@@ -83,13 +86,15 @@ pub trait Backend {
     fn poll_rumble(&mut self, slot: usize) -> Vec<Rumble>;
 }
 
-/// Timing configuration for [`ServerCore`].
+/// Timing and network configuration for [`ServerCore`].
 #[derive(Debug, Copy, Clone)]
 pub struct Config {
     /// Duration of inactivity before a client session is evicted.
     pub client_timeout: Duration,
     /// Interval between periodic housekeeping sweeps.
     pub housekeep_interval: Duration,
+    /// UDP port advertised in [`PacketKind::Announce`] discovery replies.
+    pub listen_port: u16,
 }
 
 impl Default for Config {
@@ -97,6 +102,7 @@ impl Default for Config {
         Self {
             client_timeout: Duration::from_secs(5),
             housekeep_interval: Duration::from_millis(250),
+            listen_port: 54321,
         }
     }
 }
@@ -190,6 +196,11 @@ impl SessionTable {
     const fn addr_of(&self, slot: usize) -> Option<SocketAddr> {
         self.addrs[slot]
     }
+
+    fn active_count(&self) -> u16 {
+        let count = self.slots.iter().filter(|s| s.is_some()).count();
+        u16::try_from(count).unwrap_or(u16::MAX)
+    }
 }
 
 /// Outbound UDP packet queued for delivery to a client.
@@ -199,6 +210,27 @@ pub struct Reply {
     pub to: SocketAddr,
     /// Packet to serialize and send.
     pub packet: Packet,
+    extra_len: u8,
+    extra: [u8; MAX_ANNOUNCE_NAME_LEN],
+}
+
+impl Reply {
+    const fn new(to: SocketAddr, packet: Packet) -> Self {
+        Self {
+            to,
+            packet,
+            extra_len: 0,
+            extra: [0; MAX_ANNOUNCE_NAME_LEN],
+        }
+    }
+
+    /// Serializes this reply into `buf` and returns the populated slice.
+    pub fn write_bytes<'a>(&self, buf: &'a mut [u8; MAX_ANNOUNCE_SIZE]) -> &'a [u8] {
+        buf[..PACKET_SIZE].copy_from_slice(&self.packet.to_bytes());
+        let extra_len = usize::from(self.extra_len).min(MAX_ANNOUNCE_NAME_LEN);
+        buf[PACKET_SIZE..PACKET_SIZE + extra_len].copy_from_slice(&self.extra[..extra_len]);
+        &buf[..PACKET_SIZE + extra_len]
+    }
 }
 
 /// Stateful Fraypad server core managing client sessions and input routing.
@@ -206,6 +238,8 @@ pub struct ServerCore<B: Backend> {
     backend: B,
     sessions: SessionTable,
     config: Config,
+    server_name: [u8; MAX_ANNOUNCE_NAME_LEN],
+    server_name_len: u8,
 }
 
 impl<B: Backend> ServerCore<B> {
@@ -216,7 +250,17 @@ impl<B: Backend> ServerCore<B> {
             backend,
             sessions: SessionTable::new(),
             config,
+            server_name: [0; MAX_ANNOUNCE_NAME_LEN],
+            server_name_len: 0,
         }
+    }
+
+    /// Sets the human-readable server name advertised in discovery replies
+    /// (truncated on a UTF-8 boundary to [`MAX_ANNOUNCE_NAME_LEN`] bytes).
+    pub fn set_server_name(&mut self, name: &str) {
+        let truncated = truncate_utf8(name, MAX_ANNOUNCE_NAME_LEN).as_bytes();
+        self.server_name[..truncated.len()].copy_from_slice(truncated);
+        self.server_name_len = u8::try_from(truncated.len()).unwrap_or(0);
     }
 
     /// Returns a shared reference to the underlying [`Backend`].
@@ -253,8 +297,20 @@ impl<B: Backend> ServerCore<B> {
             Some(PacketKind::Bye) => self.on_bye(from),
             Some(PacketKind::Heartbeat) => self.on_heartbeat(packet, from, now),
             Some(PacketKind::Input) => self.on_input(packet, from, now),
+            Some(PacketKind::Discover) => self.on_discover(from),
             _ => Vec::new(),
         }
+    }
+
+    fn on_discover(&self, from: SocketAddr) -> Vec<Reply> {
+        let mut reply = Reply::new(
+            from,
+            Packet::announce(self.sessions.active_count(), self.config.listen_port),
+        );
+        reply.extra_len = self.server_name_len;
+        let len = usize::from(self.server_name_len).min(MAX_ANNOUNCE_NAME_LEN);
+        reply.extra[..len].copy_from_slice(&self.server_name[..len]);
+        vec![reply]
     }
 
     fn on_hello(&mut self, from: SocketAddr, now: Instant) -> Vec<Reply> {
@@ -269,25 +325,13 @@ impl<B: Backend> ServerCore<B> {
                 player_id,
                 ..Packet::new(PacketKind::Resync)
             };
-            vec![
-                Reply {
-                    to: from,
-                    packet: welcome,
-                },
-                Reply {
-                    to: from,
-                    packet: resync,
-                },
-            ]
+            vec![Reply::new(from, welcome), Reply::new(from, resync)]
         } else {
             let reject = Packet {
                 value: RejectReason::ServerFull as i32,
                 ..Packet::new(PacketKind::Reject)
             };
-            vec![Reply {
-                to: from,
-                packet: reject,
-            }]
+            vec![Reply::new(from, reject)]
         }
     }
 
@@ -307,10 +351,7 @@ impl<B: Backend> ServerCore<B> {
             value: packet.value,
             ..Packet::new(PacketKind::Pong)
         };
-        vec![Reply {
-            to: from,
-            packet: pong,
-        }]
+        vec![Reply::new(from, pong)]
     }
 
     fn on_input(&mut self, packet: Packet, from: SocketAddr, now: Instant) -> Vec<Reply> {
@@ -352,15 +393,10 @@ impl<B: Backend> ServerCore<B> {
             };
             for rumble in self.backend.poll_rumble(slot) {
                 let player_id = u16::try_from(slot).unwrap_or(u16::MAX);
-                replies.push(Reply {
-                    to: addr,
-                    packet: Packet::rumble(
-                        player_id,
-                        rumble.strong,
-                        rumble.weak,
-                        rumble.duration_ms,
-                    ),
-                });
+                replies.push(Reply::new(
+                    addr,
+                    Packet::rumble(player_id, rumble.strong, rumble.weak, rumble.duration_ms),
+                ));
             }
         }
         replies
@@ -650,5 +686,29 @@ mod tests {
         let mut p = Packet::new(PacketKind::Hello);
         p.version = fraypad_protocol::PROTOCOL_VERSION + 1;
         assert_eq!(core.handle_datagram(&p.to_bytes(), addr(1), now), []);
+    }
+
+    #[test]
+    fn discover_returns_announce_with_slots_port_and_name() {
+        let config = Config {
+            listen_port: 54321,
+            ..Config::default()
+        };
+        let mut core = ServerCore::new(MockBackend::new(), config);
+        core.set_server_name("desk-linux");
+        let now = Instant::now();
+        connect(&mut core, addr(1), now);
+
+        let replies =
+            core.handle_datagram(&Packet::new(PacketKind::Discover).to_bytes(), addr(99), now);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].to, addr(99));
+
+        let mut buf = [0u8; MAX_ANNOUNCE_SIZE];
+        let raw = replies[0].write_bytes(&mut buf);
+        assert_eq!(
+            fraypad_protocol::decode_announce(raw),
+            Some((1, 54321, "desk-linux"))
+        );
     }
 }

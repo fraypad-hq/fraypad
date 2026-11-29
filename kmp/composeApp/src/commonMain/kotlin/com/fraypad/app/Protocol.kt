@@ -15,7 +15,9 @@ object Protocol {
         Heartbeat(5),
         Pong(6),
         Rumble(7),
-        Resync(8);
+        Resync(8),
+        Discover(9),
+        Announce(10);
 
         companion object {
             fun fromByte(b: Byte): Kind? = entries.firstOrNull { it.id == b }
@@ -113,6 +115,19 @@ object Protocol {
             fun input(playerId: Int, seqId: Int, eventType: Int, code: Int, value: Int): Packet =
                 Packet(Kind.Input, playerId, seqId, eventType, code, value)
         }
+    }
+
+    data class AnnounceInfo(val activeSlots: Int, val port: Int, val name: String)
+
+    fun parseAnnounce(bytes: ByteArray, length: Int = bytes.size): AnnounceInfo? {
+        if (length < PACKET_SIZE) return null
+        val pkt = Packet.fromBytes(bytes, length) ?: return null
+        if (pkt.kind != Kind.Announce) return null
+        val port = pkt.value
+        if (port !in 1..65535) return null
+        val nameLen = (length - PACKET_SIZE).coerceIn(0, 48)
+        val name = if (nameLen > 0) bytes.decodeToString(PACKET_SIZE, PACKET_SIZE + nameLen) else ""
+        return AnnounceInfo(activeSlots = pkt.playerId, port = port, name = name)
     }
 
     private fun putU16(buf: ByteArray, offset: Int, v: Int) {

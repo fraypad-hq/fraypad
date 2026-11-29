@@ -19,10 +19,10 @@ internal enum class PadBtn(
     BACK("Back", Protocol.Codes.BTN_SELECT),
     XBOX("Xbox", Protocol.Codes.BTN_MODE, Color(0xFF40D973)),
     START("Start", Protocol.Codes.BTN_START),
-    D_UP("▲", Protocol.Codes.ABS_HAT0Y),
-    D_DOWN("▼", Protocol.Codes.ABS_HAT0Y),
-    D_LEFT("◀", Protocol.Codes.ABS_HAT0X),
-    D_RIGHT("▶", Protocol.Codes.ABS_HAT0X),
+    D_UP("↑", Protocol.Codes.ABS_HAT0Y),
+    D_DOWN("↓", Protocol.Codes.ABS_HAT0Y),
+    D_LEFT("←", Protocol.Codes.ABS_HAT0X),
+    D_RIGHT("→", Protocol.Codes.ABS_HAT0X),
     A("A", Protocol.Codes.BTN_SOUTH, Color(0xFF1FD161), isRound = true),
     B("B", Protocol.Codes.BTN_EAST, Color(0xFFEB383D), isRound = true),
     X("X", Protocol.Codes.BTN_WEST, Color(0xFF33A6FA), isRound = true),
@@ -63,23 +63,6 @@ internal fun computePadLayout(
     stickGeoms: Array<StickGeom>,
 ) {
     if (w <= 1f || h <= 1f) return
-    val margin = h * 0.025f
-    val bandH = h * 0.18f
-    val triggerW = w * 0.115f
-    val bumperW = w * 0.090f
-    val gapTb = margin
-    val topH = bandH - margin
-
-    btnRects[PadBtn.LT] = Rect(margin, margin, margin + triggerW, margin + topH)
-    btnRects[PadBtn.LB] = Rect(margin + triggerW + gapTb, margin, margin + triggerW + gapTb + bumperW, margin + topH)
-    btnRects[PadBtn.RT] = Rect(w - margin - triggerW, margin, w - margin, margin + topH)
-    btnRects[PadBtn.RB] = Rect(w - margin - triggerW - gapTb - bumperW, margin, w - margin - triggerW - gapTb, margin + topH)
-
-    val menuW = h * 0.14f
-    val gap = h * 0.025f
-    btnRects[PadBtn.XBOX] = Rect(w * 0.5f - menuW * 0.5f, margin, w * 0.5f + menuW * 0.5f, margin + topH)
-    btnRects[PadBtn.BACK] = Rect(w * 0.5f - menuW * 1.5f - gap, margin, w * 0.5f - menuW * 0.5f - gap, margin + topH)
-    btnRects[PadBtn.START] = Rect(w * 0.5f + menuW * 0.5f + gap, margin, w * 0.5f + menuW * 1.5f + gap, margin + topH)
 
     for (u in units) {
         val size = u.pixelSize(h)
@@ -87,6 +70,37 @@ internal fun computePadLayout(
         val cx = u.centreX * w
         val cy = u.centreY * h
         when (u.key) {
+            "left_shoulders" -> {
+                val triggerW = size * 1.32f
+                val bumperW = size * 1.03f
+                val gap = size * 0.16f
+                val totalW = triggerW + gap + bumperW
+                val left = cx - totalW * 0.5f
+                val top = cy - half
+                val bottom = cy + half
+                btnRects[PadBtn.LT] = Rect(left, top, left + triggerW, bottom)
+                btnRects[PadBtn.LB] = Rect(left + triggerW + gap, top, left + totalW, bottom)
+            }
+            "right_shoulders" -> {
+                val triggerW = size * 1.32f
+                val bumperW = size * 1.03f
+                val gap = size * 0.16f
+                val totalW = triggerW + gap + bumperW
+                val left = cx - totalW * 0.5f
+                val top = cy - half
+                val bottom = cy + half
+                btnRects[PadBtn.RB] = Rect(left, top, left + bumperW, bottom)
+                btnRects[PadBtn.RT] = Rect(left + bumperW + gap, top, left + totalW, bottom)
+            }
+            "menu" -> {
+                val menuW = size * 0.90f
+                val gap = size * 0.16f
+                val top = cy - half
+                val bottom = cy + half
+                btnRects[PadBtn.XBOX] = Rect(cx - menuW * 0.5f, top, cx + menuW * 0.5f, bottom)
+                btnRects[PadBtn.BACK] = Rect(cx - menuW * 1.5f - gap, top, cx - menuW * 0.5f - gap, bottom)
+                btnRects[PadBtn.START] = Rect(cx + menuW * 0.5f + gap, top, cx + menuW * 1.5f + gap, bottom)
+            }
             "left_stick" -> {
                 val r = max(size * 0.5f - 6f * density, 10f * density)
                 stickGeoms[0] = StickGeom(true, Offset(cx, cy), r, size * 0.19f)
@@ -120,14 +134,19 @@ internal fun computePadLayout(
 }
 
 internal fun unitBounds(u: LayoutUnitState, w: Float, h: Float): Rect {
-    val extent = if (u.key.endsWith("stick")) {
-        u.pixelSize(h) * 0.5f
-    } else {
-        u.pixelSize(h) * (2f * 1.06f + 1f) * 0.5f
+    val size = u.pixelSize(h)
+    val (halfW, halfH) = when (u.key) {
+        "left_stick", "right_stick" -> size * 0.5f to size * 0.5f
+        "left_shoulders", "right_shoulders" -> size * 2.51f * 0.5f to size * 0.5f
+        "menu" -> size * 3.02f * 0.5f to size * 0.5f
+        else -> {
+            val e = size * (2f * 1.06f + 1f) * 0.5f
+            e to e
+        }
     }
     val cx = u.centreX * w
     val cy = u.centreY * h
-    return Rect(cx - extent, cy - extent, cx + extent, cy + extent)
+    return Rect(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
 }
 
 internal fun hitButtons(pos: Offset, rects: Map<PadBtn, Rect>, density: Float): Set<PadBtn> {

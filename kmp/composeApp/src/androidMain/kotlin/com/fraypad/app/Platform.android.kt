@@ -12,14 +12,16 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.view.Surface
+import android.view.WindowManager
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import kotlin.concurrent.thread
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private class AndroidUdpSocket : UdpSocketHandle {
@@ -39,18 +41,25 @@ private class AndroidUdpSocket : UdpSocketHandle {
         socket.send(DatagramPacket(data, data.size, addr, port))
     }
 
-    override fun receive(timeoutMs: Int): ByteArray? {
+    override fun receive(timeoutMs: Int): ByteArray? = receiveFrom(timeoutMs)?.data
+
+    override fun receiveFrom(timeoutMs: Int): ReceivedDatagram? {
         socket.soTimeout = timeoutMs
         val buf = ByteArray(64)
         val pkt = DatagramPacket(buf, buf.size)
         return try {
             socket.receive(pkt)
-            buf.copyOf(pkt.length)
+            val sender = pkt.address?.hostAddress ?: return null
+            ReceivedDatagram(sender, buf.copyOf(pkt.length))
         } catch (_: SocketTimeoutException) {
             null
         } catch (_: Exception) {
             null
         }
+    }
+
+    override fun setBroadcast(enabled: Boolean) {
+        socket.broadcast = enabled
     }
 
     override fun close() {
@@ -78,11 +87,15 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     }
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private val rotSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
     private var gyroCallback: ((Float) -> Unit)? = null
     private var gyroSensitivity: Float = 1.5f
     private var zeroPitchRad: Float? = null
     private var lastPitchRad: Float = 0f
+    private var smoothedSteer: Float = 0f
+    private var lastRumbleMs: Long = 0L
+    private var lastRumbleAmp: Int = 0
 
     private val sensorListener = object : SensorEventListener {
         private val rotMatrix = FloatArray(9)
@@ -99,13 +112,21 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
             val deltaDeg = Math.toDegrees((pitch - zero).toDouble()).toFloat()
             val deadzone = 1.0f
             val maxAngle = (32f / gyroSensitivity).coerceIn(8f, 55f)
-            val steer = if (abs(deltaDeg) < deadzone) {
+            @Suppress("DEPRECATION")
+            val rotation = windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_90
+            val rotSign = if (rotation == Surface.ROTATION_270) -1f else 1f
+            val rawSteer = if (abs(deltaDeg) < deadzone) {
                 0f
             } else {
-                val sign = if (deltaDeg > 0f) -1f else 1f
-                sign * ((abs(deltaDeg) - deadzone) / (maxAngle - deadzone)).coerceIn(0f, 1f)
+                val sign = (if (deltaDeg > 0f) -1f else 1f) * rotSign
+                val norm = ((abs(deltaDeg) - deadzone) / (maxAngle - deadzone)).coerceIn(0f, 1f)
+                sign * norm.pow(1.35f)
             }
-            cb(steer)
+            smoothedSteer = 0.30f * rawSteer + 0.70f * smoothedSteer
+            if (rawSteer == 0f && abs(smoothedSteer) < 0.01f) {
+                smoothedSteer = 0f
+            }
+            cb(smoothedSteer)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -126,11 +147,19 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     override fun rumble(strong: Int, weak: Int, durationMs: Int) {
         val vib = vibrator ?: return
         val peak = max(strong, weak).coerceIn(0, 65535)
+        val now = currentTimeMs()
         if (peak == 0) {
             vib.cancel()
+            lastRumbleAmp = 0
+            lastRumbleMs = now
             return
         }
         val amp = ((peak / 65535f) * 255f).roundToInt().coerceIn(1, 255)
+        if (now - lastRumbleMs < 25L && abs(amp - lastRumbleAmp) < 32) {
+            return
+        }
+        lastRumbleMs = now
+        lastRumbleAmp = amp
         if (durationMs <= 0) {
             vib.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, 1000L), intArrayOf(0, amp), 0))
         } else {
@@ -184,6 +213,7 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     override fun setGyroListener(listener: ((steerX: Float) -> Unit)?) {
         gyroCallback = listener
         sensorManager?.unregisterListener(sensorListener)
+        smoothedSteer = 0f
         if (listener != null && rotSensor != null) {
             zeroPitchRad = null
             sensorManager?.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_GAME)
@@ -196,6 +226,7 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
 
     override fun calibrateGyro() {
         zeroPitchRad = lastPitchRad
+        smoothedSteer = 0f
     }
 
     override fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?) {

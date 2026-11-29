@@ -93,7 +93,7 @@ private val MAIN_QWERTY_ROWS: List<List<KeyDef>> = listOf(
     listOf(
         KeyDef("Ctrl", 29, 1.3f), KeyDef("Super", 125, 1.2f), KeyDef("Alt", 56, 1.2f),
         KeyDef("Space", 57, 4.6f),
-        KeyDef("◀", 105), KeyDef("▲", 103), KeyDef("▼", 108), KeyDef("▶", 106),
+        KeyDef("←", 105), KeyDef("↑", 103), KeyDef("↓", 108), KeyDef("→", 106),
     ),
 )
 

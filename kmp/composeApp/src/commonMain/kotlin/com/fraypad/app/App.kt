@@ -87,10 +87,16 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
         }
     }
 
+    LaunchedEffect(showSettings) {
+        if (showSettings && !client.hasScannedLan && !client.discoveryScanning) {
+            client.scanLan()
+        }
+    }
+
     LaunchedEffect(gyroSteering, gyroSensitivity, isKbm, layoutEditing) {
         platform.setGyroSensitivity(gyroSensitivity)
         if (gyroSteering && !isKbm && !layoutEditing) {
-            platform.setGyroListener { steerX -> client.sendStickLeft(steerX, 0f) }
+            platform.setGyroListener { steerX -> client.sendStickLeftX(steerX) }
         } else {
             platform.setGyroListener(null)
         }
@@ -109,7 +115,7 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                     platform.setLowLatencyWifi(true)
                 }
                 if (gyroSteering && !isKbm && !layoutEditing) {
-                    platform.setGyroListener { steerX -> client.sendStickLeft(steerX, 0f) }
+                    platform.setGyroListener { steerX -> client.sendStickLeftX(steerX) }
                 }
             },
         )
@@ -198,6 +204,10 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
         if (showSettings) {
             SettingsOverlay(
                 initialServer = serverAddr,
+                scanning = client.discoveryScanning,
+                hasScanned = client.hasScannedLan,
+                discoveredServers = client.discoveredServers,
+                onScanLan = { client.scanLan() },
                 digitalTriggers = digitalTriggers,
                 floatingLeftStick = floatingLeftStick,
                 gyroSteering = gyroSteering,
@@ -214,7 +224,7 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                 onToggleGyro = { enabled ->
                     gyroSteering = enabled
                     platform.saveSetting("gyro_steering", enabled.toString())
-                    if (!enabled) client.sendStickLeft(0f, 0f)
+                    if (!enabled) client.sendStickLeftX(0f)
                 },
                 onGyroSensitivityChanged = { sens ->
                     gyroSensitivity = sens
@@ -394,6 +404,10 @@ private fun SliderRow(
 @Composable
 private fun SettingsOverlay(
     initialServer: String,
+    scanning: Boolean,
+    hasScanned: Boolean,
+    discoveredServers: List<DiscoveredServer>,
+    onScanLan: () -> Unit,
     digitalTriggers: Boolean,
     floatingLeftStick: Boolean,
     gyroSteering: Boolean,
@@ -410,7 +424,8 @@ private fun SettingsOverlay(
     onDisconnect: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var text by remember { mutableStateOf(initialServer) }
+    var text by remember(initialServer) { mutableStateOf(initialServer) }
+    var showServerPicker by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -441,9 +456,53 @@ private fun SettingsOverlay(
             }
 
             BasicText(
-                "Run fraypad on your PC, then enter its IP:port.",
+                "Run fraypad on your PC, then scan LAN or enter its IP:port.",
                 style = TextStyle(color = Color(0xFF8C98AD), fontSize = 12.sp),
             )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BarButton(if (scanning) "Scanning..." else "Scan LAN", onClick = onScanLan)
+                when {
+                    scanning -> {
+                        BasicText(
+                            "Looking for servers on LAN...",
+                            style = TextStyle(color = Color(0xFF9FB0CC), fontSize = 12.sp),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    hasScanned && discoveredServers.isEmpty() -> {
+                        BasicText(
+                            "No servers found on LAN",
+                            style = TextStyle(color = Color(0xFFE09F3E), fontSize = 12.sp),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    discoveredServers.size == 1 -> {
+                        val srv = discoveredServers.first()
+                        val label = srv.name.ifBlank { srv.host }
+                        BasicText(
+                            "Found server: $label (${srv.address})",
+                            style = TextStyle(color = Color(0xFF63D488), fontSize = 12.sp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        BarButton("Connect", accent = Color(0xFF245C3B)) {
+                            text = srv.address
+                            onSaveAndConnect(srv.address)
+                        }
+                    }
+                    discoveredServers.size >= 2 -> {
+                        BarButton(
+                            "Multiple servers found, please pick one",
+                            accent = Color(0xFF28466B),
+                        ) {
+                            showServerPicker = true
+                        }
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -478,6 +537,68 @@ private fun SettingsOverlay(
                 BarButton("Save & Connect", accent = Color(0xFF245C3B)) { onSaveAndConnect(text) }
                 BarButton("Reconnect") { onReconnect(text) }
                 BarButton("Disconnect", accent = Color(0xFF522328), onClick = onDisconnect)
+            }
+        }
+
+        if (showServerPicker) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xAA000000))
+                    .clickable { showServerPicker = false },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(380.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1A202C))
+                        .border(1.5.dp, Color(0xFF3E4B63), RoundedCornerShape(12.dp))
+                        .clickable(enabled = false, onClick = {})
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicText(
+                            "Select Fraypad Server",
+                            style = TextStyle(color = Color(0xFFE6ECF5), fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                            modifier = Modifier.weight(1f),
+                        )
+                        BarButton("X") { showServerPicker = false }
+                    }
+                    for (srv in discoveredServers) {
+                        val title = srv.name.ifBlank { srv.host }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF10141C))
+                                .border(1.dp, Color(0xFF2F394D), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    text = srv.address
+                                    showServerPicker = false
+                                    onSaveAndConnect(srv.address)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                BasicText(
+                                    title,
+                                    style = TextStyle(color = Color(0xFFE6ECF5), fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                                )
+                                BasicText(
+                                    "${srv.address} • ${srv.activeSlots}/4 players",
+                                    style = TextStyle(color = Color(0xFF8C98AD), fontSize = 11.sp),
+                                )
+                            }
+                            BasicText(
+                                "Connect",
+                                style = TextStyle(color = Color(0xFF63D488), fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

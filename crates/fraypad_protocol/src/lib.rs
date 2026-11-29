@@ -26,6 +26,13 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// Fixed byte size of a serialized [`Packet`].
 pub const PACKET_SIZE: usize = 16;
 
+/// Maximum UTF-8 byte length of the optional server name suffix in an
+/// [`PacketKind::Announce`] datagram.
+pub const MAX_ANNOUNCE_NAME_LEN: usize = 48;
+
+/// Maximum serialized byte size of a [`PacketKind::Announce`] datagram.
+pub const MAX_ANNOUNCE_SIZE: usize = PACKET_SIZE + MAX_ANNOUNCE_NAME_LEN;
+
 /// A fixed-size 16-byte Fraypad UDP datagram.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Pod, Zeroable)]
@@ -70,6 +77,10 @@ pub enum PacketKind {
     Rumble = 7,
     /// Server-to-client request to re-send full cached input state.
     Resync = 8,
+    /// Client-to-server LAN broadcast discovery probe.
+    Discover = 9,
+    /// Server-to-client unicast discovery reply carrying slots, port, and optional name.
+    Announce = 10,
 }
 
 impl PacketKind {
@@ -86,6 +97,8 @@ impl PacketKind {
             6 => Some(Self::Pong),
             7 => Some(Self::Rumble),
             8 => Some(Self::Resync),
+            9 => Some(Self::Discover),
+            10 => Some(Self::Announce),
             _ => None,
         }
     }
@@ -288,6 +301,61 @@ impl Packet {
             None
         }
     }
+
+    /// Constructs a [`PacketKind::Announce`] header packet.
+    #[must_use]
+    pub const fn announce(active_slots: u16, port: u16) -> Self {
+        Self {
+            magic: PACKET_MAGIC,
+            version: PROTOCOL_VERSION,
+            kind: PacketKind::Announce as u8,
+            player_id: active_slots,
+            seq_id: 0,
+            event_type: 0,
+            code: 0,
+            value: port as i32,
+        }
+    }
+}
+
+/// Truncates `s` to at most `max_bytes` while staying on a valid UTF-8 boundary.
+#[must_use]
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Encodes a [`PacketKind::Announce`] datagram (16-byte header + up to
+/// [`MAX_ANNOUNCE_NAME_LEN`] UTF-8 bytes of `server_name`).
+#[must_use]
+pub fn encode_announce(active_slots: u16, port: u16, server_name: &str) -> Vec<u8> {
+    let header = Packet::announce(active_slots, port).to_bytes();
+    let name_bytes = truncate_utf8(server_name, MAX_ANNOUNCE_NAME_LEN).as_bytes();
+    let mut out = Vec::with_capacity(PACKET_SIZE + name_bytes.len());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(name_bytes);
+    out
+}
+
+/// Decodes a [`PacketKind::Announce`] datagram into `(active_slots, port, server_name)`.
+#[must_use]
+pub fn decode_announce(bytes: &[u8]) -> Option<(u16, u16, &str)> {
+    if bytes.len() < PACKET_SIZE || bytes.len() > MAX_ANNOUNCE_SIZE {
+        return None;
+    }
+    let packet = Packet::from_bytes(&bytes[..PACKET_SIZE])?;
+    if packet.kind() != Some(PacketKind::Announce) {
+        return None;
+    }
+    let port = u16::try_from(packet.value).ok()?;
+    let name = core::str::from_utf8(&bytes[PACKET_SIZE..]).ok()?;
+    Some((packet.player_id, port, name))
 }
 
 #[cfg(test)]
@@ -341,6 +409,8 @@ mod tests {
             PacketKind::Pong,
             PacketKind::Rumble,
             PacketKind::Resync,
+            PacketKind::Discover,
+            PacketKind::Announce,
         ] {
             assert_eq!(PacketKind::from_u8(kind as u8), Some(kind));
         }
@@ -387,5 +457,20 @@ mod tests {
         let b = Packet::input(0, 9, codes::EV_ABS, codes::ABS_X, 100);
         assert_ne!(a, b);
         assert_eq!(a.code, b.code);
+    }
+
+    #[test]
+    fn announce_round_trips_and_truncates_utf8() {
+        let bytes = encode_announce(2, 54321, "living-room-pc");
+        assert_eq!(bytes.len(), PACKET_SIZE + "living-room-pc".len());
+        assert_eq!(decode_announce(&bytes), Some((2, 54321, "living-room-pc")));
+
+        let long_name = "🦀".repeat(20); // 80 UTF-8 bytes -> max 12 emojis (48 bytes)
+        let truncated = encode_announce(1, 50000, &long_name);
+        assert_eq!(truncated.len(), MAX_ANNOUNCE_SIZE);
+        let (slots, port, decoded_name) = decode_announce(&truncated).expect("valid announce");
+        assert_eq!(slots, 1);
+        assert_eq!(port, 50000);
+        assert_eq!(decoded_name.chars().count(), 12);
     }
 }

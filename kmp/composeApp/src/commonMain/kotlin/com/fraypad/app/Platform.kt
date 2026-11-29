@@ -1,8 +1,12 @@
 package com.fraypad.app
 
+data class ReceivedDatagram(val senderHost: String, val data: ByteArray)
+
 interface UdpSocketHandle {
     fun send(host: String, port: Int, data: ByteArray)
     fun receive(timeoutMs: Int): ByteArray?
+    fun receiveFrom(timeoutMs: Int): ReceivedDatagram?
+    fun setBroadcast(enabled: Boolean)
     fun close()
 }
 
