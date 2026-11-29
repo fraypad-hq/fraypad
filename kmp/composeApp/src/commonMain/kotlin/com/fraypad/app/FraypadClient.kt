@@ -78,7 +78,11 @@ class FraypadClient(private val platform: PlatformServices) {
         openSettingsRequested = false
     }
 
-    fun scanLan(port: Int = Protocol.DEFAULT_PORT, timeoutMs: Int = 1200) {
+    fun scanLan(
+        basePort: Int = Protocol.DEFAULT_PORT,
+        portCount: Int = Protocol.DISCOVERY_PORT_COUNT,
+        timeoutMs: Int = 1200,
+    ) {
         if (discoveryScanning) return
         Snapshot.withMutableSnapshot {
             discoveryScanning = true
@@ -97,7 +101,9 @@ class FraypadClient(private val platform: PlatformServices) {
                 try {
                     sock.setBroadcast(true)
                     val probe = Protocol.Packet(Protocol.Kind.Discover).toBytes()
-                    sock.send("255.255.255.255", port, probe)
+                    for (offset in 0 until portCount) {
+                        sock.send("255.255.255.255", basePort + offset, probe)
+                    }
                     val deadline = platform.currentTimeMs() + timeoutMs
                     while (true) {
                         val remaining = (deadline - platform.currentTimeMs()).toInt()

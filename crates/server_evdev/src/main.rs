@@ -3,8 +3,11 @@
 mod uinput;
 
 use std::collections::{HashMap, VecDeque};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, AsRawFd};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -21,6 +24,7 @@ use nix::sys::signal::{SigHandler, Signal, signal};
 
 const DEFAULT_BIND: &str = "0.0.0.0";
 const DEFAULT_PORT: u16 = 54321;
+const PORT_FALLBACK_COUNT: u16 = 5;
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
@@ -186,14 +190,103 @@ impl Backend for EvdevBackend {
 }
 
 struct FraypadServer {
+    _lock: File,
     core: ServerCore<EvdevBackend>,
     socket: UdpSocket,
 }
 
-impl FraypadServer {
-    fn new(bind_addr: &str, port: u16) -> Result<Self> {
-        println!("Welcome to Fraypad server! Building virtual devices...");
+fn instance_lock_path() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|s| !s.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from);
+    dir.join("fraypad.lock")
+}
 
+fn acquire_instance_lock() -> Result<File> {
+    let path = instance_lock_path();
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("Failed to open lockfile {}", path.display()))?;
+
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.set_len(0);
+            let _ = file.seek(SeekFrom::Start(0));
+            let _ = writeln!(file, "{}", std::process::id());
+            Ok(file)
+        }
+        Err(TryLockError::WouldBlock) => {
+            let mut pid = String::new();
+            let _ = file.read_to_string(&mut pid);
+            let pid = pid.trim();
+            if pid.is_empty() {
+                bail!(
+                    "Another fraypad server is already running ({})",
+                    path.display()
+                );
+            }
+            bail!(
+                "Another fraypad server is already running (PID {pid}, {})",
+                path.display()
+            );
+        }
+        Err(TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("Failed to lock {}", path.display()))
+        }
+    }
+}
+
+fn detect_lan_ip() -> Option<std::net::IpAddr> {
+    let probe = UdpSocket::bind("0.0.0.0:0").ok()?;
+    probe.connect("1.1.1.1:80").ok()?;
+    let ip = probe.local_addr().ok()?.ip();
+    (!ip.is_loopback()).then_some(ip)
+}
+
+fn bind_udp_socket(bind_addr: &str, explicit_port: Option<u16>) -> Result<(UdpSocket, u16)> {
+    if let Some(port) = explicit_port {
+        let addr = format!("{bind_addr}:{port}");
+        let socket = UdpSocket::bind(&addr)
+            .with_context(|| format!("Failed to bind UDP socket on {addr}"))?;
+        return Ok((socket, port));
+    }
+
+    for offset in 0..PORT_FALLBACK_COUNT {
+        let port = DEFAULT_PORT + offset;
+        let addr = format!("{bind_addr}:{port}");
+        match UdpSocket::bind(&addr) {
+            Ok(socket) => {
+                if port != DEFAULT_PORT {
+                    println!("Port {DEFAULT_PORT} is in use; using port {port} instead.");
+                }
+                return Ok((socket, port));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to bind UDP socket on {addr}"));
+            }
+        }
+    }
+
+    let last_port = DEFAULT_PORT + PORT_FALLBACK_COUNT - 1;
+    bail!(
+        "All default UDP ports ({DEFAULT_PORT}-{last_port}) on {bind_addr} are in use; pass --port <PORT>."
+    )
+}
+
+impl FraypadServer {
+    fn new(bind_addr: &str, explicit_port: Option<u16>) -> Result<Self> {
+        let lock = acquire_instance_lock()?;
+        let (socket, port) = bind_udp_socket(bind_addr, explicit_port)?;
+        socket
+            .set_nonblocking(true)
+            .context("Failed to set socket non-blocking.")?;
+
+        println!("Welcome to Fraypad server! Building virtual devices...");
         let backend = EvdevBackend::new()?;
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
             .ok()
@@ -209,15 +302,20 @@ impl FraypadServer {
         )
         .with_server_name(&host);
 
-        let addr = format!("{bind_addr}:{port}");
-        let socket = UdpSocket::bind(&addr)
-            .with_context(|| format!("Failed to bind UDP socket on {addr}"))?;
-        socket
-            .set_nonblocking(true)
-            .context("Failed to set socket non-blocking.")?;
-        println!("Server listening on {addr}");
+        if bind_addr == DEFAULT_BIND
+            && let Some(lan_ip) = detect_lan_ip()
+        {
+            println!("Server listening on {lan_ip}:{port} (bound to {bind_addr}:{port})");
+            println!("Scan LAN in the Fraypad app, or enter {lan_ip}:{port} manually.");
+        } else {
+            println!("Server listening on {bind_addr}:{port}");
+        }
 
-        Ok(Self { core, socket })
+        Ok(Self {
+            _lock: lock,
+            core,
+            socket,
+        })
     }
 
     fn send_replies(&self, replies: &[Reply]) {
@@ -289,12 +387,12 @@ impl FraypadServer {
 
 struct CliArgs {
     bind: String,
-    port: u16,
+    port: Option<u16>,
 }
 
 fn parse_args() -> Result<Option<CliArgs>> {
     let mut bind = DEFAULT_BIND.to_string();
-    let mut port = DEFAULT_PORT;
+    let mut port = None;
     let mut args = std::env::args().skip(1);
 
     while let Some(arg) = args.next() {
@@ -315,9 +413,10 @@ fn parse_args() -> Result<Option<CliArgs>> {
             }
             "-p" | "--port" => {
                 let raw = args.next().context("Missing value for --port")?;
-                port = raw
-                    .parse::<u16>()
-                    .with_context(|| format!("Invalid port '{raw}'"))?;
+                port = Some(
+                    raw.parse::<u16>()
+                        .with_context(|| format!("Invalid port '{raw}'"))?,
+                );
             }
             other => bail!("Unknown argument '{other}'. Pass --help for usage."),
         }

@@ -5,6 +5,7 @@ object Protocol {
     const val VERSION: Byte = 1
     const val PACKET_SIZE: Int = 16
     const val DEFAULT_PORT: Int = 54321
+    const val DISCOVERY_PORT_COUNT: Int = 5
 
     enum class Kind(val id: Byte) {
         Hello(0),
