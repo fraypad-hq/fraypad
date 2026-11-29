@@ -175,7 +175,12 @@ fn escalate(action: RuleAction) -> Result<()> {
 fn find_escalator() -> Option<&'static str> {
     let path_var = std::env::var_os("PATH")?;
     let dirs: Vec<_> = std::env::split_paths(&path_var).collect();
-    ["sudo", "doas", "pkexec"]
+    let order = if std::io::stdin().is_terminal() {
+        ["sudo", "doas", "pkexec"]
+    } else {
+        ["pkexec", "sudo", "doas"]
+    };
+    order
         .into_iter()
         .find(|bin| dirs.iter().any(|dir| is_executable(&dir.join(bin))))
 }

@@ -9,6 +9,18 @@ readme = "README.md"
 keywords = ["gamepad", "controller", "uinput", "evdev", "input"]
 categories = ["hardware-support", "game-development", "os::linux-apis"]
 
+[[bin]]
+name = "fraypad"
+path = "src/main.rs"
+
+[[bin]]
+name = "fraypad-tray"
+path = "src/bin/fraypad_tray/main.rs"
+required-features = ["tray"]
+
+[features]
+tray = ["dep:font8x8", "dep:ksni", "dep:softbuffer", "dep:winit"]
+
 [dependencies]
 evdev = { workspace = true }
 fraypad_protocol = { workspace = true }
@@ -19,6 +31,10 @@ nix = { workspace = true }
 chacha20poly1305 = { workspace = true }
 x25519-dalek = { workspace = true }
 qrcode = { workspace = true }
+font8x8 = { version = "0.3", optional = true }
+ksni = { version = "0.2", optional = true }
+softbuffer = { version = "0.4", optional = true }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"], optional = true }
 
 [lints]
 workspace = true
@@ -30,7 +46,7 @@ priority = "optional"
 depends = "$auto"
 assets = [
     ["../../target/release/fraypad", "usr/bin/fraypad", "755"],
-    ["../../tray/target/release/fraypad-tray", "usr/bin/fraypad-tray", "755"],
+    ["../../target/release/fraypad-tray", "usr/bin/fraypad-tray", "755"],
     ["../../packaging/desktop/fraypad-tray.desktop", "usr/share/applications/fraypad-tray.desktop", "644"],
     ["../../assets/logo.svg", "usr/share/icons/hicolor/scalable/apps/fraypad.svg", "644"],
 ]
@@ -39,7 +55,7 @@ assets = [
 auto-req = "no"
 assets = [
     { source = "target/release/fraypad", dest = "/usr/bin/fraypad", mode = "755" },
-    { source = "tray/target/release/fraypad-tray", dest = "/usr/bin/fraypad-tray", mode = "755" },
+    { source = "target/release/fraypad-tray", dest = "/usr/bin/fraypad-tray", mode = "755" },
     { source = "packaging/desktop/fraypad-tray.desktop", dest = "/usr/share/applications/fraypad-tray.desktop", mode = "644" },
     { source = "assets/logo.svg", dest = "/usr/share/icons/hicolor/scalable/apps/fraypad.svg", mode = "644" },
 ]

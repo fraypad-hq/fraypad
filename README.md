@@ -30,7 +30,7 @@ Install via your package manager, crates.io, or a release binary from [Releases]
 
 - **Arch Linux (AUR):** `yay -S fraypad-bin`
 - **Debian / Ubuntu / Fedora / openSUSE:** download the `.deb` or `.rpm` from [Releases](https://github.com/fraypad-hq/fraypad/releases)
-- **crates.io:** `cargo install fraypad`
+- **crates.io:** `cargo install fraypad` (add `--features tray` to also install `fraypad-tray`)
 
 Then start the server:
 
@@ -43,7 +43,7 @@ If `/dev/uinput` is not yet accessible, `fraypad` prompts to install the `uacces
 - `fraypad install-rule` / `fraypad uninstall-rule`: install or remove the `/dev/uinput` `uaccess` udev rule
 - `fraypad install-service` / `fraypad uninstall-service`: enable or remove the auto-start `systemd --user` service
 - `fraypad pair`: print the LAN IP, QR code, and current pairing PIN for a running server or service
-- `fraypad-tray`: optional desktop system tray (included in `.deb`, `.rpm`, and AUR, or via `cargo install fraypad-tray`) — hover for PIN, click for QR, and toggle **Start on login**
+- `fraypad-tray`: optional desktop system tray (included in `.deb`, `.rpm`, and AUR, or via `cargo install fraypad --features tray`) — hover for PIN, click for QR, and toggle **Start on login** or **Gamepad-only (No KBM)**
 
 On startup, `fraypad` prints your LAN IP, a terminal QR code, and a 6-digit pairing PIN (rotating every 5 minutes). If port `54321` is already in use and `--port` was not passed, it falls back across `54321..=54325`.
 
@@ -54,7 +54,17 @@ Options:
 - `--no-discover`: disable LAN `Discover`/`Announce` broadcasts
 - `--rekey`: regenerate the persistent pairing key in `$XDG_CONFIG_HOME/fraypad/server.key`
 
-Make sure your firewall allows inbound UDP on your chosen port (default `54321`). Each `Fraypad Gamepad (P1..P4)` appears when a client connects and is torn down when it disconnects.
+Make sure your firewall allows inbound UDP on your chosen port (default `54321`):
+
+```sh
+# Ubuntu / Debian (ufw)
+sudo ufw allow 54321/udp
+
+# Fedora / openSUSE (firewalld)
+sudo firewall-cmd --add-port=54321/udp --permanent && sudo firewall-cmd --reload
+```
+
+Each `Fraypad Gamepad (P1..P4)` appears when a client connects and is torn down when it disconnects.
 
 ### 2. Run the phone (or desktop) app
 

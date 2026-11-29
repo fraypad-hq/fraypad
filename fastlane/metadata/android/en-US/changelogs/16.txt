@@ -1,0 +1,3 @@
+- Bundled fraypad-tray into fraypad (--features tray) so cargo install fraypad --features tray installs both.
+- Added Gamepad-only (No KBM) toggle (with systemd drop-in support) and Grant /dev/uinput access prompt in fraypad-tray.
+- Added fraypad-tray install-desktop / uninstall-desktop, duplicate-instance lock, and self-healing service/desktop paths.

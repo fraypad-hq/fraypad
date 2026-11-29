@@ -46,8 +46,8 @@ jobs:
 
       - name: Build static Linux server and tray
         run: |
-          cargo build --release --target x86_64-unknown-linux-musl -p fraypad
-          cargo build --manifest-path tray/Cargo.toml --release
+          cargo build --release --target x86_64-unknown-linux-musl -p fraypad --bin fraypad
+          cargo build --release -p fraypad --bin fraypad-tray --features tray
 
       - name: Package .deb, .rpm, and tray tarball
         run: |
@@ -57,7 +57,7 @@ jobs:
           cargo generate-rpm -p crates/server_evdev -o dist/fraypad-linux-x86_64.rpm
 
           mkdir -p dist/tray-pkg
-          cp tray/target/release/fraypad-tray dist/tray-pkg/fraypad-tray
+          cp target/release/fraypad-tray dist/tray-pkg/fraypad-tray
           cp packaging/desktop/fraypad-tray.desktop dist/tray-pkg/fraypad-tray.desktop
           cp assets/logo.svg dist/tray-pkg/fraypad.svg
           tar -C dist/tray-pkg -czf dist/fraypad-tray-linux-x86_64.tar.gz fraypad-tray fraypad-tray.desktop fraypad.svg

@@ -19,10 +19,11 @@ fraypad install-service
 fraypad pair
 ```
 
-For a desktop system tray icon (hover for PIN, click for QR), install `fraypad-tray`:
+For a desktop system tray icon (hover for PIN, click for QR), install with the `tray` feature:
 
 ```sh
-cargo install fraypad-tray
+cargo install fraypad --features tray
+fraypad-tray install-desktop   # optional: add to desktop app menu
 fraypad-tray
 ```
 

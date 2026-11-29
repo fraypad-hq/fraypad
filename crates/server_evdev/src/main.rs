@@ -541,7 +541,16 @@ impl FraypadServer {
         }
     }
 
-    fn drain_pair_requests(&self, now: Instant) {
+    fn refresh_display_host(&mut self) {
+        if self.display_host == DEFAULT_BIND
+            && let Some(lan_ip) = detect_lan_ip()
+        {
+            self.display_host = lan_ip.to_string();
+        }
+    }
+
+    fn drain_pair_requests(&mut self, now: Instant) {
+        self.refresh_display_host();
         let remaining_secs = PIN_ROTATE_INTERVAL
             .saturating_sub(now.saturating_duration_since(self.last_pin_rotate))
             .as_secs();
@@ -618,6 +627,7 @@ impl FraypadServer {
             }
             if now.duration_since(self.last_pin_rotate) >= PIN_ROTATE_INTERVAL {
                 self.last_pin_rotate = now;
+                self.refresh_display_host();
                 let new_pin = generate_pin();
                 self.current_pin.clone_from(&new_pin);
                 self.core.set_pairing_pin(Some(new_pin.clone()));
@@ -775,6 +785,7 @@ fn main() -> Result<()> {
         CliCommand::InstallService => service::install_service(),
         CliCommand::UninstallService => service::uninstall_service(),
         CliCommand::Run(cli) => {
+            service::heal_stale_service_path();
             // SAFETY: `handle_shutdown` only performs an async-signal-safe atomic store.
             unsafe {
                 let _ = signal(Signal::SIGINT, SigHandler::Handler(handle_shutdown));
