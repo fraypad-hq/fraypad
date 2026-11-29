@@ -18,9 +18,9 @@ A lightweight Rust server on your PC receives authenticated, `ChaCha20-Poly1305`
   <img src="assets/keyboard-view.png" alt="Fraypad keyboard and trackpad view" width="49%" />
 </p>
 
-<p align="center">
-  <img src="assets/architecture.svg" alt="Fraypad architecture" width="100%" />
-</p>
+https://github.com/user-attachments/assets/be9c0295-51b5-4c5b-bdb4-984f0313ffc6
+
+<p align="center"><sub>Demo: pairing via QR code and playing with touch + gyro controls.</sub></p>
 
 ## Quick start
 
