@@ -61,8 +61,8 @@ android {
         applicationId = "com.fraypad.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 7
-        versionName = "0.5.1"
+        versionCode = 8
+        versionName = "0.5.2"
     }
 
     packaging {
@@ -117,4 +117,11 @@ compose.desktop {
             packageVersion = "1.0.0"
         }
     }
+}
+
+tasks.withType<Test>().configureEach {
+    systemProperty(
+        "fraypad.generateScreenshots",
+        System.getProperty("fraypad.generateScreenshots") ?: "false",
+    )
 }
