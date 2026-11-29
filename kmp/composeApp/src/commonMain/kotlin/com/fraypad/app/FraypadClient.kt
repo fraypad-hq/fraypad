@@ -53,6 +53,9 @@ class FraypadClient(private val platform: PlatformServices) {
     @Volatile
     private var running: Boolean = false
 
+    @Volatile
+    private var connectEpoch: Long = 0L
+
     private var seqGamepad: Int = 0
     private var seqKbm: Int = 0
     private val stateCache = HashMap<Long, Int>()
@@ -138,37 +141,55 @@ class FraypadClient(private val platform: PlatformServices) {
     }
 
     fun connect() {
-        disconnect(sendBye = true)
-        val sock = try {
-            platform.openUdpSocket()
-        } catch (e: Exception) {
-            Snapshot.withMutableSnapshot {
-                statusText = "Socket error: ${e.message}"
-                statusIsError = true
-                openSettingsRequested = true
+        val epoch = ++connectEpoch
+        val prevHost = host
+        val prevPort = port
+        val (prevSock, hadSlot) = teardownSession(
+            nextState = ConnState.Connecting,
+            statusOverride = "Connecting to $host:$port...",
+        )
+
+        platform.spawnDaemon("fraypad-connect") {
+            if (prevSock != null) {
+                if (hadSlot) {
+                    runCatching { prevSock.send(prevHost, prevPort, Protocol.Packet(Protocol.Kind.Bye).toBytes()) }
+                }
+                runCatching { prevSock.close() }
             }
-            return
-        }
+            if (connectEpoch != epoch) return@spawnDaemon
 
-        socket = sock
-        running = true
-        Snapshot.withMutableSnapshot {
-            connState = ConnState.Connecting
-            playerSlot = -1
-            pingMs = -1
-            statusText = "Connecting to $host:$port..."
-            statusIsError = false
-        }
-        platform.setLowLatencyWifi(true)
+            val sock = try {
+                platform.openUdpSocket()
+            } catch (e: Exception) {
+                if (connectEpoch == epoch) {
+                    Snapshot.withMutableSnapshot {
+                        connState = ConnState.Disconnected
+                        statusText = "Socket error: ${e.message}"
+                        statusIsError = true
+                        openSettingsRequested = true
+                    }
+                }
+                return@spawnDaemon
+            }
 
-        platform.spawnDaemon("fraypad-rx") {
-            rxLoop(sock)
-        }
-        platform.spawnDaemon("fraypad-tx") {
-            txLoop(sock)
-        }
-        platform.spawnDaemon("fraypad-hb") {
-            heartbeatLoop(sock)
+            if (connectEpoch != epoch) {
+                runCatching { sock.close() }
+                return@spawnDaemon
+            }
+
+            socket = sock
+            running = true
+            platform.setLowLatencyWifi(true)
+
+            platform.spawnDaemon("fraypad-rx") {
+                rxLoop(sock)
+            }
+            platform.spawnDaemon("fraypad-tx") {
+                txLoop(sock)
+            }
+            platform.spawnDaemon("fraypad-hb") {
+                heartbeatLoop(sock)
+            }
         }
     }
 
@@ -178,14 +199,38 @@ class FraypadClient(private val platform: PlatformServices) {
         isError: Boolean = false,
         promptSettings: Boolean = false,
     ) {
+        ++connectEpoch
+        val targetHost = host
+        val targetPort = port
+        val (sock, hadSlot) = teardownSession(
+            nextState = ConnState.Disconnected,
+            statusOverride = statusOverride ?: "Disconnected.",
+            isError = isError,
+            promptSettings = promptSettings,
+        )
+        if (sock != null) {
+            if (sendBye && hadSlot) {
+                platform.spawnDaemon("fraypad-bye") {
+                    runCatching { sock.send(targetHost, targetPort, Protocol.Packet(Protocol.Kind.Bye).toBytes()) }
+                    runCatching { sock.close() }
+                }
+            } else {
+                runCatching { sock.close() }
+            }
+        }
+    }
+
+    private fun teardownSession(
+        nextState: ConnState,
+        statusOverride: String,
+        isError: Boolean = false,
+        promptSettings: Boolean = false,
+    ): Pair<UdpSocketHandle?, Boolean> {
         running = false
         txSignal.signal()
         val sock = socket
         socket = null
-        if (sendBye && sock != null && playerSlot >= 0) {
-            runCatching { sock.send(host, port, Protocol.Packet(Protocol.Kind.Bye).toBytes()) }
-        }
-        runCatching { sock?.close() }
+        val hadSlot = playerSlot >= 0
         platform.setLowLatencyWifi(false)
         platform.rumble(0, 0, 0)
         synchronized(stateLock) {
@@ -199,15 +244,16 @@ class FraypadClient(private val platform: PlatformServices) {
             txQueue.clear()
         }
         Snapshot.withMutableSnapshot {
-            connState = ConnState.Disconnected
+            connState = nextState
             playerSlot = -1
             pingMs = -1
-            statusText = statusOverride ?: "Disconnected."
+            statusText = statusOverride
             statusIsError = isError
             if (promptSettings) {
                 openSettingsRequested = true
             }
         }
+        return sock to hadSlot
     }
 
     private fun enqueueSend(bytes: ByteArray) {
