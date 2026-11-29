@@ -43,6 +43,9 @@ use x25519_dalek::{EphemeralSecret, PublicKey};
 /// Maximum number of concurrent gamepad slots supported by the protocol.
 pub const MAX_PLAYERS: usize = 4;
 
+/// Maximum number of `PairReq` attempts accepted per server run.
+pub const MAX_PAIR_ATTEMPTS_PER_RUN: u32 = 20;
+
 /// Force-feedback rumble event read from a virtual gamepad.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Rumble {
@@ -285,6 +288,7 @@ pub struct ServerCore<B: Backend> {
     server_name_len: u8,
     pairing_pin: Option<String>,
     pair_attempts: VecDeque<Instant>,
+    total_pair_attempts: u32,
     recent_hellos: VecDeque<(u64, Instant)>,
     tx_seq: u64,
 }
@@ -303,6 +307,7 @@ impl<B: Backend> ServerCore<B> {
             server_name_len: 0,
             pairing_pin: None,
             pair_attempts: VecDeque::new(),
+            total_pair_attempts: 0,
             recent_hellos: VecDeque::new(),
             tx_seq: 1,
         }
@@ -414,6 +419,9 @@ impl<B: Backend> ServerCore<B> {
         let Some(pin) = self.pairing_pin.as_deref() else {
             return Vec::new();
         };
+        if self.total_pair_attempts >= MAX_PAIR_ATTEMPTS_PER_RUN {
+            return Vec::new();
+        }
         let window = Duration::from_secs(60);
         while self
             .pair_attempts
@@ -426,6 +434,7 @@ impl<B: Backend> ServerCore<B> {
             return Vec::new();
         }
         self.pair_attempts.push_back(now);
+        self.total_pair_attempts += 1;
 
         let server_secret = EphemeralSecret::random_from_rng(OsRng);
         let server_pk = PublicKey::from(&server_secret);
@@ -955,10 +964,10 @@ mod tests {
     }
 
     #[test]
-    fn pair_req_is_rate_limited() {
+    fn pair_req_is_rate_limited_and_capped() {
         let mut core =
             ServerCore::new(MockBackend::new(), Config::default()).with_pairing_pin("123456");
-        let now = Instant::now();
+        let mut now = Instant::now();
         let req = fraypad_protocol::encode_pair_req(&[0x55u8; 32]);
         for i in 0..5 {
             let replies = core.handle_datagram(&req, addr(10 + i), now);
@@ -967,5 +976,16 @@ mod tests {
         }
         // 6th attempt within 60s is dropped
         assert_eq!(core.handle_datagram(&req, addr(20), now), []);
+
+        // Advance past 60s windows until total run cap (20) is reached
+        for _ in 0..3 {
+            now += Duration::from_secs(61);
+            for i in 0..5 {
+                let replies = core.handle_datagram(&req, addr(30 + i), now);
+                assert_eq!(replies.len(), 1);
+            }
+        }
+        now += Duration::from_secs(61);
+        assert_eq!(core.handle_datagram(&req, addr(99), now), []);
     }
 }

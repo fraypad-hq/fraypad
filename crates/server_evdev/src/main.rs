@@ -4,13 +4,13 @@ mod uinput;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chacha20poly1305::aead::{OsRng, rand_core::RngCore};
@@ -28,6 +28,7 @@ use qrcode::{QrCode, render::unicode};
 const DEFAULT_BIND: &str = "0.0.0.0";
 const DEFAULT_PORT: u16 = 54321;
 const PORT_FALLBACK_COUNT: u16 = 5;
+const PIN_ROTATE_INTERVAL: Duration = Duration::from_secs(300);
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
@@ -211,6 +212,9 @@ struct FraypadServer {
     _lock: File,
     core: ServerCore<EvdevBackend>,
     socket: UdpSocket,
+    display_host: String,
+    port: u16,
+    server_key: [u8; 32],
 }
 
 fn instance_lock_path() -> PathBuf {
@@ -353,7 +357,12 @@ fn generate_pin() -> String {
     format!("{n:06}")
 }
 
-fn print_pairing_info(host_display: &str, port: u16, key: &[u8; 32], pin: &str) {
+fn print_pairing_info(host_display: &str, port: u16, key: &[u8; 32], pin: &str, clear: bool) {
+    if clear && std::io::stdout().is_terminal() {
+        print!("\x1b[3J\x1b[2J\x1b[H");
+        let _ = std::io::stdout().flush();
+        println!("Server listening on {host_display}:{port}");
+    }
     let uri = format!("fraypad://{host_display}:{port}/{}", encode_base64_url(key));
     if let Ok(code) = QrCode::new(uri.as_bytes()) {
         let rendered = code
@@ -364,7 +373,7 @@ fn print_pairing_info(host_display: &str, port: u16, key: &[u8; 32], pin: &str) 
             .build();
         println!("\nScan QR in Fraypad (or enter PIN below):\n{rendered}");
     }
-    println!("Pairing PIN: {pin}\n");
+    println!("Pairing PIN: {pin} (rotates every 5m)\n");
 }
 
 impl FraypadServer {
@@ -420,12 +429,15 @@ impl FraypadServer {
             bind_addr.to_string()
         };
 
-        print_pairing_info(&display_host, port, &server_key, &pin);
+        print_pairing_info(&display_host, port, &server_key, &pin, false);
 
         Ok(Self {
             _lock: lock,
             core,
             socket,
+            display_host,
+            port,
+            server_key,
         })
     }
 
@@ -443,6 +455,7 @@ impl FraypadServer {
         let mut buf = [0u8; 128];
         let interval = self.core.housekeep_interval();
         let mut last_housekeep = Instant::now();
+        let mut last_pin_rotate = Instant::now();
 
         while !SHUTDOWN.load(Ordering::Relaxed) {
             let now = Instant::now();
@@ -486,6 +499,18 @@ impl FraypadServer {
                 last_housekeep = now;
                 let replies = self.core.housekeep(now);
                 self.send_replies(&replies);
+            }
+            if now.duration_since(last_pin_rotate) >= PIN_ROTATE_INTERVAL {
+                last_pin_rotate = now;
+                let new_pin = generate_pin();
+                self.core.set_pairing_pin(Some(new_pin.clone()));
+                print_pairing_info(
+                    &self.display_host,
+                    self.port,
+                    &self.server_key,
+                    &new_pin,
+                    true,
+                );
             }
         }
 

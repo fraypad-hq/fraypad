@@ -84,6 +84,24 @@ class FraypadClient(private val platform: PlatformServices) {
     @Volatile
     private var gyroLeftX: Float = 0f
 
+    @Volatile
+    private var touchLeftY: Float = 0f
+
+    @Volatile
+    private var gyroLeftY: Float = 0f
+
+    @Volatile
+    private var touchRightX: Float = 0f
+
+    @Volatile
+    private var gyroRightX: Float = 0f
+
+    @Volatile
+    private var touchRightY: Float = 0f
+
+    @Volatile
+    private var gyroRightY: Float = 0f
+
     private val txQueue = ArrayDeque<ByteArray>()
     private val txLock = Any()
     private val txSignal = platform.createSignal()
@@ -415,6 +433,12 @@ class FraypadClient(private val platform: PlatformServices) {
         }
         touchLeftX = 0f
         gyroLeftX = 0f
+        touchLeftY = 0f
+        gyroLeftY = 0f
+        touchRightX = 0f
+        gyroRightX = 0f
+        touchRightY = 0f
+        gyroRightY = 0f
         synchronized(txLock) {
             txQueue.clear()
         }
@@ -475,10 +499,16 @@ class FraypadClient(private val platform: PlatformServices) {
         sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_X, scaleAxis(combined))
     }
 
+    private fun emitCombinedLeftY() {
+        val combined = (touchLeftY + gyroLeftY).coerceIn(-1f, 1f)
+        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_Y, scaleAxis(combined))
+    }
+
     fun sendStickLeft(x: Float, y: Float) {
         touchLeftX = x
+        touchLeftY = y
         emitCombinedLeftX()
-        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_Y, scaleAxis(y))
+        emitCombinedLeftY()
     }
 
     fun sendGyroLeftX(x: Float) {
@@ -486,9 +516,36 @@ class FraypadClient(private val platform: PlatformServices) {
         emitCombinedLeftX()
     }
 
+    fun sendGyroLeftY(y: Float) {
+        gyroLeftY = y
+        emitCombinedLeftY()
+    }
+
+    private fun emitCombinedRightX() {
+        val combined = (touchRightX + gyroRightX).coerceIn(-1f, 1f)
+        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_RX, scaleAxis(combined))
+    }
+
+    private fun emitCombinedRightY() {
+        val combined = (touchRightY + gyroRightY).coerceIn(-1f, 1f)
+        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_RY, scaleAxis(combined))
+    }
+
     fun sendStickRight(x: Float, y: Float) {
-        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_RX, scaleAxis(x))
-        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_RY, scaleAxis(y))
+        touchRightX = x
+        touchRightY = y
+        emitCombinedRightX()
+        emitCombinedRightY()
+    }
+
+    fun sendGyroRightX(x: Float) {
+        gyroRightX = x
+        emitCombinedRightX()
+    }
+
+    fun sendGyroRightY(y: Float) {
+        gyroRightY = y
+        emitCombinedRightY()
     }
 
     fun sendTriggerLeft(value: Float) {

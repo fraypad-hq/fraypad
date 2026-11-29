@@ -72,7 +72,7 @@ On first launch, the app opens a portrait pairing screen and scans the LAN for r
 
 ## Controls & features
 
-In gamepad mode, you get analog sticks (tap for L3/R3), swipeable face buttons and D-pad, analog or digital `LT` / `RT` triggers, gyro tilt steering, and force-feedback rumble.
+In gamepad mode, you get analog sticks (tap for L3/R3), swipeable face buttons and D-pad, analog or digital `LT` / `RT` triggers, gyro tilt (configurable target stick, axis, roll or yaw style, and per-axis sensitivity), and force-feedback rumble.
 
 Tap `Layout` in the bottom bar to drag or resize the sticks, D-pad, face buttons, shoulders, and menu bar, and save, import, or export named layout slots.
 

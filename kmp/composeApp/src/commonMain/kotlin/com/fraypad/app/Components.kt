@@ -96,6 +96,57 @@ internal fun ToggleRow(
 }
 
 @Composable
+internal fun RadioRow(
+    label: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicText(
+            label,
+            style = TextStyle(color = Color(0xFFD1DAE8), fontSize = 13.sp),
+            modifier = Modifier.weight(1f),
+        )
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF0E1118))
+                .border(1.dp, Color(0xFF333C4D), RoundedCornerShape(8.dp))
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            options.forEachIndexed { idx, opt ->
+                val selected = idx == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) Color(0xFF28466B) else Color.Transparent)
+                        .clickable { onSelect(idx) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        opt,
+                        style = TextStyle(
+                            color = if (selected) Color(0xFFE6ECF5) else Color(0xFF8C98AD),
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun SliderRow(
     label: String,
     value: Float,

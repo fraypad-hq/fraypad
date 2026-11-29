@@ -4,6 +4,23 @@ import androidx.compose.ui.Modifier
 
 data class ReceivedDatagram(val senderHost: String, val data: ByteArray)
 
+enum class GyroTarget(val label: String) {
+    NONE("None"),
+    LEFT("L-Stick"),
+    RIGHT("R-Stick"),
+}
+
+enum class GyroMode(val label: String) {
+    X("X"),
+    Y("Y"),
+    BOTH("360°"),
+}
+
+enum class GyroStyle(val label: String) {
+    ROLL("Roll"),
+    YAW("Yaw"),
+}
+
 interface UdpSocketHandle {
     fun send(host: String, port: Int, data: ByteArray)
     fun receive(timeoutMs: Int): ByteArray?
@@ -31,8 +48,8 @@ interface PlatformServices {
     fun currentTimeMs(): Long
     fun spawnDaemon(name: String, block: () -> Unit)
     fun sleepMs(ms: Long)
-    fun setGyroListener(listener: ((steerX: Float) -> Unit)?)
-    fun setGyroSensitivity(sensitivity: Float)
+    fun setGyroListener(listener: ((x: Float, y: Float) -> Unit)?)
+    fun setGyroConfig(sensitivityX: Float, sensitivityY: Float, style: GyroStyle)
     fun calibrateGyro()
     fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?)
     fun exportJsonFile(suggestedName: String, content: String, onDone: (Boolean) -> Unit)

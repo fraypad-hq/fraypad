@@ -188,7 +188,13 @@ internal fun PairingScreen(
                     BasicTextField(
                         value = pinText,
                         onValueChange = { raw ->
-                            pinText = raw.filter { it.isDigit() }.take(6)
+                            val filtered = raw.filter { it.isDigit() }.take(6)
+                            if (filtered != pinText) {
+                                pinText = filtered
+                                if (filtered.length == 6 && !pairingBusy) {
+                                    onPairWithPin(text, filtered)
+                                }
+                            }
                         },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

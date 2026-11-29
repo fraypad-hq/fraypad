@@ -79,3 +79,18 @@ release: apk
     echo ""
     echo "To create a GitHub Release:"
     echo "  gh release create v$VERSION \"dist/fraypad-linux-x86_64.tar.gz\" \"dist/fraypad-android.apk\" --title \"Fraypad v$VERSION\" --generate-notes"
+
+# Check, build, commit, tag, push, and publish a GitHub release
+publish: check release
+    #!/usr/bin/env bash
+    set -euo pipefail
+    VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+    git add -A
+    git commit -m "Release v$VERSION"
+    git tag -a "v$VERSION" -m "Fraypad v$VERSION"
+    git push origin main "v$VERSION"
+    gh release create "v$VERSION" \
+        "dist/fraypad-linux-x86_64.tar.gz" \
+        "dist/fraypad-android.apk" \
+        --title "Fraypad v$VERSION" \
+        --generate-notes

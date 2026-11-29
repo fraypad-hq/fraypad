@@ -50,8 +50,8 @@ class ScreenshotGeneratorTest {
         override fun currentTimeMs(): Long = 0L
         override fun spawnDaemon(name: String, block: () -> Unit) {}
         override fun sleepMs(ms: Long) {}
-        override fun setGyroListener(listener: ((steerX: Float) -> Unit)?) {}
-        override fun setGyroSensitivity(sensitivity: Float) {}
+        override fun setGyroListener(listener: ((x: Float, y: Float) -> Unit)?) {}
+        override fun setGyroConfig(sensitivityX: Float, sensitivityY: Float, style: GyroStyle) {}
         override fun calibrateGyro() {}
         override fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?) {}
         override fun exportJsonFile(suggestedName: String, content: String, onDone: (Boolean) -> Unit) {}

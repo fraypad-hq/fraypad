@@ -17,6 +17,8 @@ import android.view.WindowManager
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.ui.Modifier
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -42,39 +44,74 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private val rotSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-    private var gyroCallback: ((Float) -> Unit)? = null
-    private var gyroSensitivity: Float = 1.5f
-    private var zeroPitchRad: Float? = null
-    private var lastPitchRad: Float = 0f
+    private var gyroCallback: ((Float, Float) -> Unit)? = null
+    private var gyroSensitivityX: Float = 1.5f
+    private var gyroSensitivityY: Float = 1.5f
+    private var gyroStyle: GyroStyle = GyroStyle.ROLL
+    private var zeroQuat: FloatArray? = null
+    private var lastQuat: FloatArray = floatArrayOf(1f, 0f, 0f, 0f)
     private var lastRumbleMs: Long = 0L
     private var lastRumbleAmp: Int = 0
 
     private val sensorListener = object : SensorEventListener {
-        private val rotMatrix = FloatArray(9)
-        private val orientation = FloatArray(3)
+        private val currQuat = FloatArray(4)
 
         override fun onSensorChanged(event: SensorEvent) {
             val cb = gyroCallback ?: return
-            SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
-            SensorManager.getOrientation(rotMatrix, orientation)
-            // In landscape orientation, orientation[1] (pitch) tracks left/right tilt steering.
-            val pitch = orientation[1]
-            lastPitchRad = pitch
-            val zero = zeroPitchRad ?: pitch.also { zeroPitchRad = it }
-            val deltaDeg = Math.toDegrees((pitch - zero).toDouble()).toFloat()
+            SensorManager.getQuaternionFromVector(currQuat, event.values)
+            currQuat.copyInto(lastQuat)
+            val zero = zeroQuat ?: currQuat.copyOf().also { zeroQuat = it }
+
+            // Relative quaternion: q_rel = conj(zero) * curr
+            val zw = zero[0]; val zx = -zero[1]; val zy = -zero[2]; val zz = -zero[3]
+            val cw = currQuat[0]; val cx = currQuat[1]; val cy = currQuat[2]; val cz = currQuat[3]
+            var rw = zw * cw - zx * cx - zy * cy - zz * cz
+            var rx = zw * cx + zx * cw + zy * cz - zz * cy
+            var ry = zw * cy - zx * cz + zy * cw + zz * cx
+            var rz = zw * cz + zx * cy - zy * cx + zz * cw
+            if (rw < 0f) {
+                rw = -rw; rx = -rx; ry = -ry; rz = -rz
+            }
+
+            // World +Z (up) in calibrated device frame, projected to device XZ plane:
+            // ROLL: tilt left/right when flat (rx) or steering wheel when upright (-rz).
+            // YAW: turn left/right around gravity (height axis -rz when flat, -rx when upright).
+            val uxRaw = 2f * (zero[1] * zero[3] - zero[0] * zero[2])
+            val uzRaw = zero[0] * zero[0] - zero[1] * zero[1] - zero[2] * zero[2] + zero[3] * zero[3]
+            val xzLen = hypot(uxRaw, uzRaw)
+            val ux = if (xzLen > 0.05f) uxRaw / xzLen else 0f
+            val uz = if (xzLen > 0.05f) uzRaw / xzLen else 1f
+            val steerComp = when (gyroStyle) {
+                GyroStyle.ROLL -> uz * rx - ux * rz
+                GyroStyle.YAW -> -(ux * rx + uz * rz)
+            }
+
+            // Gimbal-free 360 deg tilt angles: X = steering/yaw, Y = forward/back pitch (-Y = up).
+            val deltaXDeg = -Math.toDegrees(2.0 * atan2(steerComp.toDouble(), rw.toDouble())).toFloat()
+            val deltaYDeg = -Math.toDegrees(2.0 * atan2(ry.toDouble(), rw.toDouble())).toFloat()
+
             val deadzone = 0.5f
-            val maxAngle = (32f / gyroSensitivity).coerceIn(8f, 55f)
             @Suppress("DEPRECATION")
             val rotation = windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_90
             val rotSign = if (rotation == Surface.ROTATION_270) -1f else 1f
-            val steer = if (abs(deltaDeg) < deadzone) {
-                0f
-            } else {
-                val sign = (if (deltaDeg > 0f) -1f else 1f) * rotSign
-                val norm = ((abs(deltaDeg) - deadzone) / (maxAngle - deadzone)).coerceIn(0f, 1f)
-                sign * norm
+
+            fun mapAxis(deltaDeg: Float, sensitivity: Float, baseDeg: Float, maxCap: Float): Float {
+                val maxAngle = (baseDeg / sensitivity).coerceIn(8f, maxCap)
+                return if (abs(deltaDeg) < deadzone) {
+                    0f
+                } else {
+                    val sign = (if (deltaDeg > 0f) -1f else 1f) * rotSign
+                    val norm = ((abs(deltaDeg) - deadzone) / (maxAngle - deadzone)).coerceIn(0f, 1f)
+                    sign * norm
+                }
             }
-            cb(steer)
+
+            val baseXDeg = if (gyroStyle == GyroStyle.YAW) 54f else 34f
+            val maxCapX = if (gyroStyle == GyroStyle.YAW) 90f else 55f
+            cb(
+                mapAxis(deltaXDeg, gyroSensitivityX, baseXDeg, maxCapX),
+                mapAxis(deltaYDeg, gyroSensitivityY, 28f, 55f),
+            )
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -153,21 +190,23 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
 
     override fun sleepMs(ms: Long) = jvmSleepMs(ms)
 
-    override fun setGyroListener(listener: ((steerX: Float) -> Unit)?) {
+    override fun setGyroListener(listener: ((x: Float, y: Float) -> Unit)?) {
         gyroCallback = listener
         sensorManager?.unregisterListener(sensorListener)
         if (listener != null && rotSensor != null) {
-            zeroPitchRad = null
+            zeroQuat = null
             sensorManager?.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_FASTEST)
         }
     }
 
-    override fun setGyroSensitivity(sensitivity: Float) {
-        gyroSensitivity = sensitivity.coerceIn(0.5f, 3.5f)
+    override fun setGyroConfig(sensitivityX: Float, sensitivityY: Float, style: GyroStyle) {
+        gyroSensitivityX = sensitivityX.coerceIn(0.5f, 3.5f)
+        gyroSensitivityY = sensitivityY.coerceIn(0.5f, 3.5f)
+        gyroStyle = style
     }
 
     override fun calibrateGyro() {
-        zeroPitchRad = lastPitchRad
+        zeroQuat = lastQuat.copyOf()
     }
 
     override fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?) {

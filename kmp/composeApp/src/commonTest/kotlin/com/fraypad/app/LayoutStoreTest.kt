@@ -21,8 +21,8 @@ private class FakePlatformServices : PlatformServices {
     override fun currentTimeMs(): Long = 0L
     override fun spawnDaemon(name: String, block: () -> Unit) = Unit
     override fun sleepMs(ms: Long) = Unit
-    override fun setGyroListener(listener: ((steerX: Float) -> Unit)?) = Unit
-    override fun setGyroSensitivity(sensitivity: Float) = Unit
+    override fun setGyroListener(listener: ((x: Float, y: Float) -> Unit)?) = Unit
+    override fun setGyroConfig(sensitivityX: Float, sensitivityY: Float, style: GyroStyle) = Unit
     override fun calibrateGyro() = Unit
     override fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?) = Unit
     override fun exportJsonFile(suggestedName: String, content: String, onDone: (Boolean) -> Unit) = onDone(false)

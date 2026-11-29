@@ -40,8 +40,8 @@ class DesktopPlatformServices : PlatformServices {
 
     override fun sleepMs(ms: Long) = jvmSleepMs(ms)
 
-    override fun setGyroListener(listener: ((steerX: Float) -> Unit)?) = Unit
-    override fun setGyroSensitivity(sensitivity: Float) = Unit
+    override fun setGyroListener(listener: ((x: Float, y: Float) -> Unit)?) = Unit
+    override fun setGyroConfig(sensitivityX: Float, sensitivityY: Float, style: GyroStyle) = Unit
     override fun calibrateGyro() = Unit
     override fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?) = Unit
 
