@@ -426,6 +426,7 @@ private fun SettingsOverlay(
 ) {
     var text by remember(initialServer) { mutableStateOf(initialServer) }
     var showServerPicker by remember { mutableStateOf(false) }
+    var manualEntry by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -504,12 +505,18 @@ private fun SettingsOverlay(
                 }
             }
 
+            ToggleRow("Manual IP Entry", manualEntry) { manualEntry = it }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF0E1118))
-                    .border(1.dp, Color(0xFF384256), RoundedCornerShape(8.dp))
+                    .background(if (manualEntry) Color(0xFF0E1118) else Color(0xFF0A0C11))
+                    .border(
+                        1.dp,
+                        if (manualEntry) Color(0xFF384256) else Color(0xFF232936),
+                        RoundedCornerShape(8.dp),
+                    )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 BasicTextField(
@@ -518,8 +525,12 @@ private fun SettingsOverlay(
                         text = it
                         onServerChanged(it)
                     },
+                    enabled = manualEntry,
                     singleLine = true,
-                    textStyle = TextStyle(color = Color(0xFFE6ECF5), fontSize = 14.sp),
+                    textStyle = TextStyle(
+                        color = if (manualEntry) Color(0xFFE6ECF5) else Color(0xFF5D6675),
+                        fontSize = 14.sp,
+                    ),
                     cursorBrush = SolidColor(Color(0xFF47C766)),
                     modifier = Modifier.fillMaxWidth(),
                 )

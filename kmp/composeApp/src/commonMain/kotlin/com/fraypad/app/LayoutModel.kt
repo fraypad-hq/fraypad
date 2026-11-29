@@ -134,7 +134,7 @@ class LayoutStore(private val platform: PlatformServices) {
     }
 
     private fun applyJson(units: List<LayoutUnitState>, json: String) {
-        val entryRegex = Regex(""""([a-z_]+)"\s*:\s*\{\s*"centre"\s*:\s*\[\s*([0-9eE.+\-]+)\s*,\s*([0-9eE.+\-]+)\s*]\s*,\s*"scale"\s*:\s*([0-9eE.+\-]+)\s*}""")
+        val entryRegex = Regex(""""([a-z_]+)"\s*:\s*\{\s*"centre"\s*:\s*\[\s*([0-9eE.+\-]+)\s*,\s*([0-9eE.+\-]+)\s*\]\s*,\s*"scale"\s*:\s*([0-9eE.+\-]+)\s*\}""")
         for (m in entryRegex.findAll(json)) {
             val key = m.groupValues[1]
             val cx = m.groupValues[2].toFloatOrNull() ?: continue
