@@ -1,5 +1,6 @@
 package com.fraypad.app
 
+import androidx.compose.ui.Modifier
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.Toolkit
@@ -68,3 +69,5 @@ class DesktopPlatformServices : PlatformServices {
 }
 
 actual fun createPlatformServices(): PlatformServices = DesktopPlatformServices()
+
+actual fun Modifier.padSystemGestureExclusion(): Modifier = this

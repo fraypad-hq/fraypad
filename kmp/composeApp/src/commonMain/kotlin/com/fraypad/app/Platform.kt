@@ -1,5 +1,7 @@
 package com.fraypad.app
 
+import androidx.compose.ui.Modifier
+
 data class ReceivedDatagram(val senderHost: String, val data: ByteArray)
 
 interface UdpSocketHandle {
@@ -37,3 +39,5 @@ interface PlatformServices {
 }
 
 expect fun createPlatformServices(): PlatformServices
+
+expect fun Modifier.padSystemGestureExclusion(): Modifier

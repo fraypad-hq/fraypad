@@ -14,9 +14,10 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.Surface
 import android.view.WindowManager
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.ui.Modifier
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 class AndroidPlatformServices(private val context: Context) : PlatformServices {
@@ -45,7 +46,6 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     private var gyroSensitivity: Float = 1.5f
     private var zeroPitchRad: Float? = null
     private var lastPitchRad: Float = 0f
-    private var smoothedSteer: Float = 0f
     private var lastRumbleMs: Long = 0L
     private var lastRumbleAmp: Int = 0
 
@@ -62,23 +62,19 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
             lastPitchRad = pitch
             val zero = zeroPitchRad ?: pitch.also { zeroPitchRad = it }
             val deltaDeg = Math.toDegrees((pitch - zero).toDouble()).toFloat()
-            val deadzone = 1.0f
+            val deadzone = 0.5f
             val maxAngle = (32f / gyroSensitivity).coerceIn(8f, 55f)
             @Suppress("DEPRECATION")
             val rotation = windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_90
             val rotSign = if (rotation == Surface.ROTATION_270) -1f else 1f
-            val rawSteer = if (abs(deltaDeg) < deadzone) {
+            val steer = if (abs(deltaDeg) < deadzone) {
                 0f
             } else {
                 val sign = (if (deltaDeg > 0f) -1f else 1f) * rotSign
                 val norm = ((abs(deltaDeg) - deadzone) / (maxAngle - deadzone)).coerceIn(0f, 1f)
-                sign * norm.pow(1.35f)
+                sign * norm
             }
-            smoothedSteer = 0.30f * rawSteer + 0.70f * smoothedSteer
-            if (rawSteer == 0f && abs(smoothedSteer) < 0.01f) {
-                smoothedSteer = 0f
-            }
-            cb(smoothedSteer)
+            cb(steer)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -113,7 +109,12 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
 
     override fun hapticTap(durationMs: Int) {
         val vib = vibrator ?: return
-        vib.vibrate(VibrationEffect.createOneShot(durationMs.toLong().coerceAtLeast(1L), 90))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val effect = if (durationMs > 15) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK
+            vib.vibrate(VibrationEffect.createPredefined(effect))
+        } else {
+            vib.vibrate(VibrationEffect.createOneShot(durationMs.toLong().coerceAtLeast(1L), 90))
+        }
     }
 
     override fun setLowLatencyWifi(enabled: Boolean) {
@@ -153,10 +154,9 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     override fun setGyroListener(listener: ((steerX: Float) -> Unit)?) {
         gyroCallback = listener
         sensorManager?.unregisterListener(sensorListener)
-        smoothedSteer = 0f
         if (listener != null && rotSensor != null) {
             zeroPitchRad = null
-            sensorManager?.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_GAME)
+            sensorManager?.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_FASTEST)
         }
     }
 
@@ -166,7 +166,6 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
 
     override fun calibrateGyro() {
         zeroPitchRad = lastPitchRad
-        smoothedSteer = 0f
     }
 
     override fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?) {
@@ -193,3 +192,5 @@ internal object AndroidContextHolder {
 
 actual fun createPlatformServices(): PlatformServices =
     AndroidPlatformServices(AndroidContextHolder.appContext)
+
+actual fun Modifier.padSystemGestureExclusion(): Modifier = this.systemGestureExclusion()

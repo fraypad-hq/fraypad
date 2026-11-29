@@ -117,6 +117,7 @@ class ScreenshotGeneratorTest {
                             units = units,
                             digitalTriggers = false,
                             floatingLeftStick = true,
+                            axialDeadzone = false,
                             layoutEditing = false,
                             resetToken = 0,
                             onLayoutChanged = {},

@@ -4,6 +4,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerId
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 
 internal enum class PadBtn(
@@ -150,14 +152,92 @@ internal fun unitBounds(u: LayoutUnitState, w: Float, h: Float): Rect {
     return Rect(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
 }
 
-internal fun hitButtons(pos: Offset, rects: Map<PadBtn, Rect>, density: Float): Set<PadBtn> {
+internal val FACE_BTNS = setOf(PadBtn.A, PadBtn.B, PadBtn.X, PadBtn.Y)
+
+private const val FACE_OUTER_RADIUS_MULT = 1.6f
+private const val FACE_HYSTERESIS_RATIO = 0.85f
+
+/**
+ * Voronoi + hysteresis hit-test for the ABXY face cluster.
+ *
+ * Eliminates dead gaps between face buttons while requiring a pointer already
+ * locked on [current] to move at least 15% closer to another button before
+ * switching, preventing boundary chatter.
+ */
+internal fun hitFaceCluster(
+    pos: Offset,
+    rects: Map<PadBtn, Rect>,
+    current: PadBtn?,
+): PadBtn? {
+    var nearest: PadBtn? = null
+    var minDist = Float.MAX_VALUE
+    var cutoff = 0f
+
+    for (btn in FACE_BTNS) {
+        val r = rects[btn] ?: continue
+        val d = hypot(pos.x - r.center.x, pos.y - r.center.y)
+        if (d < minDist) {
+            minDist = d
+            nearest = btn
+            cutoff = r.width * 0.5f * FACE_OUTER_RADIUS_MULT
+        }
+    }
+
+    if (nearest == null || minDist > cutoff) return null
+    if (current == null || current == nearest) return nearest
+
+    val currRect = rects[current] ?: return nearest
+    val currDist = hypot(pos.x - currRect.center.x, pos.y - currRect.center.y)
+    return if (minDist < currDist * FACE_HYSTERESIS_RATIO) nearest else current
+}
+
+internal fun hitButtons(
+    pos: Offset,
+    rects: Map<PadBtn, Rect>,
+    density: Float,
+    currentFace: PadBtn? = null,
+): Set<PadBtn> {
     val margin = 8f * density
     val hits = HashSet<PadBtn>()
     for ((btn, r) in rects) {
-        if (btn == PadBtn.LT || btn == PadBtn.RT) continue
+        if (btn == PadBtn.LT || btn == PadBtn.RT || btn in FACE_BTNS) continue
         if (r.inflate(margin).contains(pos)) {
             hits.add(btn)
         }
     }
+    hitFaceCluster(pos, rects, currentFace)?.let { hits.add(it) }
     return hits
+}
+
+internal fun followStickOrigin(
+    origin: Offset,
+    pos: Offset,
+    radius: Float,
+    minX: Float,
+    maxX: Float,
+    minY: Float,
+    maxY: Float,
+): Offset {
+    val dx = pos.x - origin.x
+    val dy = pos.y - origin.y
+    val dist = hypot(dx, dy)
+    if (dist <= radius || dist <= 0f) return origin
+    val scale = radius / dist
+    return Offset(
+        (pos.x - dx * scale).coerceIn(minX, maxX),
+        (pos.y - dy * scale).coerceIn(minY, maxY),
+    )
+}
+
+private const val AXIAL_PRIMARY_MIN = 0.55f
+private const val AXIAL_CROSS_MAX = 0.25f
+
+internal fun applyAxialDeadzone(output: Offset): Offset {
+    val ax = abs(output.x)
+    val ay = abs(output.y)
+    return when {
+        ay > AXIAL_PRIMARY_MIN && ax < AXIAL_CROSS_MAX -> Offset(0f, output.y)
+        ax > AXIAL_PRIMARY_MIN && ay < AXIAL_CROSS_MAX -> Offset(output.x, 0f)
+        else -> output
+    }
 }

@@ -47,6 +47,9 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
     var floatingLeftStick by remember {
         mutableStateOf(platform.loadSetting("floating_left_stick") != "false")
     }
+    var axialDeadzone by remember {
+        mutableStateOf(platform.loadSetting("axial_deadzone") == "true")
+    }
     var gyroSteering by remember {
         mutableStateOf(platform.loadSetting("gyro_steering") == "true")
     }
@@ -134,6 +137,7 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                         units = units,
                         digitalTriggers = digitalTriggers,
                         floatingLeftStick = floatingLeftStick,
+                        axialDeadzone = axialDeadzone,
                         layoutEditing = layoutEditing,
                         resetToken = resetToken,
                         onLayoutChanged = { store.saveActive(units) },
@@ -194,6 +198,7 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                 onScanLan = { client.scanLan() },
                 digitalTriggers = digitalTriggers,
                 floatingLeftStick = floatingLeftStick,
+                axialDeadzone = axialDeadzone,
                 gyroSteering = gyroSteering,
                 gyroSensitivity = gyroSensitivity,
                 invertScroll = invertScroll,
@@ -204,6 +209,10 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                 onToggleFloatingStick = { enabled ->
                     floatingLeftStick = enabled
                     platform.saveSetting("floating_left_stick", enabled.toString())
+                },
+                onToggleAxialDeadzone = { enabled ->
+                    axialDeadzone = enabled
+                    platform.saveSetting("axial_deadzone", enabled.toString())
                 },
                 onToggleGyro = { enabled ->
                     gyroSteering = enabled

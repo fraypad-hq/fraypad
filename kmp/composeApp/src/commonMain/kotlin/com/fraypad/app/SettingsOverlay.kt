@@ -41,11 +41,13 @@ internal fun SettingsOverlay(
     onScanLan: () -> Unit,
     digitalTriggers: Boolean,
     floatingLeftStick: Boolean,
+    axialDeadzone: Boolean,
     gyroSteering: Boolean,
     gyroSensitivity: Float,
     invertScroll: Boolean,
     onToggleDigital: (Boolean) -> Unit,
     onToggleFloatingStick: (Boolean) -> Unit,
+    onToggleAxialDeadzone: (Boolean) -> Unit,
     onToggleGyro: (Boolean) -> Unit,
     onGyroSensitivityChanged: (Float) -> Unit,
     onToggleInvertScroll: (Boolean) -> Unit,
@@ -175,6 +177,7 @@ internal fun SettingsOverlay(
             }
 
             ToggleRow("Floating Left Stick (snap to touch)", floatingLeftStick, onToggleFloatingStick)
+            ToggleRow("Axial Deadzone (snap cardinals)", axialDeadzone, onToggleAxialDeadzone)
             ToggleRow("Digital LT / RT (hold = 100%)", digitalTriggers, onToggleDigital)
             ToggleRow("Invert Trackpad Scroll", invertScroll, onToggleInvertScroll)
             ToggleRow("Gyro Tilt Steering (L-Stick X)", gyroSteering, onToggleGyro)

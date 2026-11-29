@@ -38,6 +38,7 @@ fun GamepadCanvas(
     units: List<LayoutUnitState>,
     digitalTriggers: Boolean,
     floatingLeftStick: Boolean,
+    axialDeadzone: Boolean,
     layoutEditing: Boolean,
     resetToken: Int,
     onLayoutChanged: () -> Unit,
@@ -133,8 +134,20 @@ fun GamepadCanvas(
         redrawTick++
     }
 
-    fun updateStick(stick: StickRuntime, geom: StickGeom, pos: Offset) {
-        val origin = stick.origin ?: geom.center
+    fun updateStick(stick: StickRuntime, geom: StickGeom, pos: Offset, canvasW: Float, canvasH: Float) {
+        var origin = stick.origin ?: geom.center
+        if (geom.isLeft && floatingLeftStick) {
+            origin = followStickOrigin(
+                origin = origin,
+                pos = pos,
+                radius = geom.radius,
+                minX = geom.radius * 0.5f,
+                maxX = max(geom.radius * 0.5f, canvasW * 0.48f),
+                minY = canvasH * 0.22f,
+                maxY = max(canvasH * 0.22f, canvasH - geom.radius * 0.5f),
+            )
+            stick.origin = origin
+        }
         val diff = pos - origin
         val dist = hypot(diff.x, diff.y)
         val clamped = if (dist > geom.radius && dist > 0f) diff * (geom.radius / dist) else diff
@@ -142,12 +155,13 @@ fun GamepadCanvas(
         stick.knobOffset = clamped
         val deadzone = 0.08f
         val normMag = if (geom.radius > 0f) clampedDist / geom.radius else 0f
-        stick.output = if (normMag < deadzone || clampedDist == 0f) {
+        val rawOutput = if (normMag < deadzone || clampedDist == 0f) {
             Offset.Zero
         } else {
             val remapped = ((normMag - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
             (clamped / clampedDist) * remapped
         }
+        stick.output = if (axialDeadzone) applyAxialDeadzone(rawOutput) else rawOutput
         if (geom.isLeft) {
             client.sendStickLeft(stick.output.x, stick.output.y)
         } else {
@@ -168,7 +182,8 @@ fun GamepadCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(layoutEditing, digitalTriggers, floatingLeftStick) {
+            .padSystemGestureExclusion()
+            .pointerInput(layoutEditing, digitalTriggers, floatingLeftStick, axialDeadzone) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
@@ -248,7 +263,7 @@ fun GamepadCanvas(
                                     leftStick.pressTimeMs = platform.currentTimeMs()
                                     leftStick.travelled = 0f
                                     platform.hapticTap(10)
-                                    updateStick(leftStick, stickGeoms[0], pos)
+                                    updateStick(leftStick, stickGeoms[0], pos, w, h)
                                 } else if (overR && rightStick.pointerId == null) {
                                     rightStick.pointerId = id
                                     rightStick.origin = stickGeoms[1].center
@@ -256,7 +271,7 @@ fun GamepadCanvas(
                                     rightStick.pressTimeMs = platform.currentTimeMs()
                                     rightStick.travelled = 0f
                                     platform.hapticTap(10)
-                                    updateStick(rightStick, stickGeoms[1], pos)
+                                    updateStick(rightStick, stickGeoms[1], pos, w, h)
                                 } else if (overLt && ltState.pointerId == null) {
                                     ltState.pointerId = id
                                     ltState.origin = pos
@@ -280,12 +295,12 @@ fun GamepadCanvas(
                                     leftStick.pointerId -> {
                                         val d = hypot(pos.x - leftStick.pressPos.x, pos.y - leftStick.pressPos.y)
                                         leftStick.travelled = max(leftStick.travelled, d)
-                                        updateStick(leftStick, stickGeoms[0], pos)
+                                        updateStick(leftStick, stickGeoms[0], pos, w, h)
                                     }
                                     rightStick.pointerId -> {
                                         val d = hypot(pos.x - rightStick.pressPos.x, pos.y - rightStick.pressPos.y)
                                         rightStick.travelled = max(rightStick.travelled, d)
-                                        updateStick(rightStick, stickGeoms[1], pos)
+                                        updateStick(rightStick, stickGeoms[1], pos, w, h)
                                     }
                                     ltState.pointerId -> {
                                         if (!digitalTriggers) {
@@ -306,7 +321,8 @@ fun GamepadCanvas(
                                         }
                                     }
                                     else -> {
-                                        buttonPointers[id] = hitButtons(pos, btnRects, density)
+                                        val prevFace = buttonPointers[id]?.firstOrNull { it in FACE_BTNS }
+                                        buttonPointers[id] = hitButtons(pos, btnRects, density, currentFace = prevFace)
                                         needRecomputeButtons = true
                                     }
                                 }
