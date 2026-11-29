@@ -103,6 +103,12 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
         }
     }
 
+    LaunchedEffect(client.kbmSupported) {
+        if (!client.kbmSupported && isKbm) {
+            isKbm = false
+        }
+    }
+
     LaunchedEffect(gyroSteering, gyroSensitivity, isKbm, layoutEditing) {
         platform.setGyroSensitivity(gyroSensitivity)
         if (gyroSteering && !isKbm && !layoutEditing) {
@@ -203,10 +209,12 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                             layoutEditing = true
                         }
                     }
-                    BarButton(if (isKbm) "Pad" else "KBM") {
-                        client.neutralizeAll()
-                        resetToken++
-                        isKbm = !isKbm
+                    if (client.kbmSupported) {
+                        BarButton(if (isKbm) "Pad" else "KBM") {
+                            client.neutralizeAll()
+                            resetToken++
+                            isKbm = !isKbm
+                        }
                     }
                     BarButton("Settings") { showSettings = true }
                 }

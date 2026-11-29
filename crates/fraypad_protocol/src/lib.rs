@@ -115,6 +115,34 @@ pub enum RejectReason {
     VersionMismatch = 1,
 }
 
+/// Capability bit in [`PacketKind::Welcome`] `value` indicating capability flags are present.
+pub const CAP_FLAGS_PRESENT: i32 = i32::MIN;
+
+/// Capability bit in [`PacketKind::Welcome`] `value` indicating keyboard/mouse routing is enabled.
+pub const CAP_KBM: i32 = 1 << 0;
+
+/// Encodes server capability flags for [`PacketKind::Welcome`]'s `value` field.
+#[must_use]
+pub const fn welcome_caps(kbm_enabled: bool) -> i32 {
+    if kbm_enabled {
+        CAP_FLAGS_PRESENT | CAP_KBM
+    } else {
+        CAP_FLAGS_PRESENT
+    }
+}
+
+/// Returns whether a [`PacketKind::Welcome`] `value` advertises keyboard/mouse support.
+///
+/// Legacy servers send `0` (without [`CAP_FLAGS_PRESENT`]), which defaults to `true`.
+#[must_use]
+pub const fn welcome_supports_kbm(value: i32) -> bool {
+    if value & CAP_FLAGS_PRESENT == 0 {
+        true
+    } else {
+        value & CAP_KBM != 0
+    }
+}
+
 /// Linux `evdev` event type, button, axis, and key constants used on the wire.
 #[allow(missing_docs)]
 pub mod codes {

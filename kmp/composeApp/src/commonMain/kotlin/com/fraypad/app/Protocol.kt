@@ -6,6 +6,11 @@ object Protocol {
     const val PACKET_SIZE: Int = 16
     const val DEFAULT_PORT: Int = 54321
     const val DISCOVERY_PORT_COUNT: Int = 5
+    const val CAP_FLAGS_PRESENT: Int = Int.MIN_VALUE
+    const val CAP_KBM: Int = 1 shl 0
+
+    fun welcomeSupportsKbm(value: Int): Boolean =
+        if (value and CAP_FLAGS_PRESENT == 0) true else (value and CAP_KBM) != 0
 
     enum class Kind(val id: Byte) {
         Hello(0),

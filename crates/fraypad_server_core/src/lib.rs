@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use fraypad_protocol::{
     MAX_ANNOUNCE_NAME_LEN, MAX_ANNOUNCE_SIZE, PACKET_SIZE, Packet, PacketKind, RejectReason, codes,
-    truncate_utf8,
+    truncate_utf8, welcome_caps,
 };
 
 /// Maximum number of concurrent gamepad slots supported by the protocol.
@@ -79,6 +79,9 @@ pub trait Backend {
     /// Resets all buttons and axes on `slot` to neutral before teardown.
     fn neutralize_pad(&mut self, slot: usize);
 
+    /// Releases any held keys or mouse buttons on the shared keyboard/mouse device.
+    fn neutralize_kbm(&mut self) {}
+
     /// Emits a single input event to `target`.
     fn emit(&mut self, target: Target, event: InputEvent);
 
@@ -95,6 +98,8 @@ pub struct Config {
     pub housekeep_interval: Duration,
     /// UDP port advertised in [`PacketKind::Announce`] discovery replies.
     pub listen_port: u16,
+    /// Whether virtual keyboard and mouse input is enabled.
+    pub kbm_enabled: bool,
 }
 
 impl Default for Config {
@@ -103,6 +108,7 @@ impl Default for Config {
             client_timeout: Duration::from_secs(5),
             housekeep_interval: Duration::from_millis(250),
             listen_port: 54321,
+            kbm_enabled: true,
         }
     }
 }
@@ -326,6 +332,7 @@ impl<B: Backend> ServerCore<B> {
             let player_id = u16::try_from(slot).unwrap_or(u16::MAX);
             let welcome = Packet {
                 player_id,
+                value: welcome_caps(self.config.kbm_enabled),
                 ..Packet::new(PacketKind::Welcome)
             };
             let resync = Packet {
@@ -345,6 +352,9 @@ impl<B: Backend> ServerCore<B> {
     fn on_bye(&mut self, from: SocketAddr) -> Vec<Reply> {
         if let Some(slot) = self.sessions.release(from) {
             self.backend.neutralize_pad(slot);
+            if self.config.kbm_enabled {
+                self.backend.neutralize_kbm();
+            }
             self.backend.destroy_pad(slot);
         }
         Vec::new()
@@ -368,6 +378,9 @@ impl<B: Backend> ServerCore<B> {
         self.sessions.touch(from, now);
 
         let kbm = codes::is_kbm(packet.event_type);
+        if kbm && !self.config.kbm_enabled {
+            return Vec::new();
+        }
         if !self
             .sessions
             .check_seq(slot, usize::from(kbm), packet.seq_id)
@@ -415,6 +428,9 @@ impl<B: Backend> ServerCore<B> {
 
         for slot in self.sessions.evict_expired(now, self.config.client_timeout) {
             self.backend.neutralize_pad(slot);
+            if self.config.kbm_enabled {
+                self.backend.neutralize_kbm();
+            }
             self.backend.destroy_pad(slot);
         }
 
@@ -432,6 +448,7 @@ mod tests {
         CreatePad(usize),
         DestroyPad(usize),
         NeutralizePad(usize),
+        NeutralizeKbm,
         Emit(Target, InputEvent),
     }
 
@@ -454,6 +471,9 @@ mod tests {
         }
         fn neutralize_pad(&mut self, slot: usize) {
             self.calls.push(Call::NeutralizePad(slot));
+        }
+        fn neutralize_kbm(&mut self) {
+            self.calls.push(Call::NeutralizeKbm);
         }
         fn emit(&mut self, target: Target, event: InputEvent) {
             self.calls.push(Call::Emit(target, event));
@@ -717,5 +737,35 @@ mod tests {
             fraypad_protocol::decode_announce(raw),
             Some((1, 54321, "desk-linux"))
         );
+    }
+
+    #[test]
+    fn kbm_disabled_sets_welcome_cap_and_drops_kbm_events() {
+        let config = Config {
+            kbm_enabled: false,
+            ..Config::default()
+        };
+        let mut core = ServerCore::new(MockBackend::new(), config);
+        let now = Instant::now();
+
+        let replies = core.handle_datagram(&hello(), addr(1), now);
+        assert_eq!(replies[0].packet.kind(), Some(PacketKind::Welcome));
+        assert!(!fraypad_protocol::welcome_supports_kbm(
+            replies[0].packet.value
+        ));
+
+        core.backend.calls.clear();
+        let kbm_pkt = Packet::input(0, 1, codes::EV_KEY | codes::ROUTE_KBM, codes::KEY_A, 1);
+        core.handle_datagram(&kbm_pkt.to_bytes(), addr(1), now);
+        assert_eq!(core.backend.calls, []);
+    }
+
+    #[test]
+    fn bye_neutralizes_kbm_when_enabled() {
+        let (mut core, now) = start();
+        connect(&mut core, addr(1), now);
+        core.backend.calls.clear();
+        core.handle_datagram(&Packet::new(PacketKind::Bye).to_bytes(), addr(1), now);
+        assert!(core.backend.calls.contains(&Call::NeutralizeKbm));
     }
 }

@@ -229,3 +229,12 @@ pub fn neutral_events() -> Vec<InputEvent> {
     events.push(InputEvent::new(codes::EV_SYN, 0, 0));
     events
 }
+
+pub fn neutral_kbm_events() -> Vec<InputEvent> {
+    let mut events = Vec::with_capacity(MOUSEBOARD_KEYS.len() + 1);
+    for &key in MOUSEBOARD_KEYS {
+        events.push(InputEvent::new(codes::EV_KEY, key.code(), 0));
+    }
+    events.push(InputEvent::new(codes::EV_SYN, 0, 0));
+    events
+}

@@ -27,6 +27,8 @@ class FraypadClient(private val platform: PlatformServices) {
         private set
     var playerSlot by mutableIntStateOf(-1)
         private set
+    var kbmSupported by mutableStateOf(true)
+        private set
     var pingMs by mutableIntStateOf(-1)
         private set
     var statusText by mutableStateOf("Disconnected.")
@@ -280,6 +282,7 @@ class FraypadClient(private val platform: PlatformServices) {
         Snapshot.withMutableSnapshot {
             connState = nextState
             playerSlot = -1
+            kbmSupported = true
             pingMs = -1
             statusText = statusOverride
             statusIsError = isError
@@ -485,6 +488,7 @@ class FraypadClient(private val platform: PlatformServices) {
                     }
                     Snapshot.withMutableSnapshot {
                         playerSlot = pkt.playerId
+                        kbmSupported = Protocol.welcomeSupportsKbm(pkt.value)
                         connState = ConnState.Connected
                         statusText = "Connected as Player ${pkt.playerId + 1}"
                         statusIsError = false

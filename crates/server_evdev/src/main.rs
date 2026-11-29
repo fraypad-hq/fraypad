@@ -48,13 +48,19 @@ struct FfTable {
 struct EvdevBackend {
     pads: [Option<VirtualDevice>; fraypad_server_core::MAX_PLAYERS],
     ff: [FfTable; fraypad_server_core::MAX_PLAYERS],
-    mouseboard: VirtualDevice,
+    mouseboard: Option<VirtualDevice>,
 }
 
 impl EvdevBackend {
-    fn new() -> Result<Self> {
-        let mouseboard = uinput::build_mouseboard()?;
-        println!("Mouseboard created.");
+    fn new(kbm_enabled: bool) -> Result<Self> {
+        let mouseboard = if kbm_enabled {
+            let dev = uinput::build_mouseboard()?;
+            println!("Mouseboard created.");
+            Some(dev)
+        } else {
+            println!("Keyboard/mouse disabled (--no-kbm).");
+            None
+        };
         Ok(Self {
             pads: [None, None, None, None],
             ff: Default::default(),
@@ -129,6 +135,7 @@ impl EvdevBackend {
     }
 
     fn cleanup_all(&mut self) {
+        self.neutralize_kbm();
         for slot in 0..fraypad_server_core::MAX_PLAYERS {
             if self.pads[slot].is_some() {
                 self.neutralize_pad(slot);
@@ -168,13 +175,21 @@ impl Backend for EvdevBackend {
         }
     }
 
+    fn neutralize_kbm(&mut self) {
+        if let Some(device) = self.mouseboard.as_mut()
+            && let Err(e) = device.emit(&uinput::neutral_kbm_events())
+        {
+            eprintln!("Failed to neutralize mouseboard: {e}");
+        }
+    }
+
     fn emit(&mut self, target: Target, event: CoreEvent) {
         let ev = InputEvent::new(event.event_type, event.code, event.value);
         let sync = InputEvent::new(codes::EV_SYN, 0, 0);
 
         let device = match target {
             Target::Gamepad(slot) => self.pads[slot].as_mut(),
-            Target::KeyboardMouse => Some(&mut self.mouseboard),
+            Target::KeyboardMouse => self.mouseboard.as_mut(),
         };
 
         if let Some(device) = device
@@ -279,7 +294,7 @@ fn bind_udp_socket(bind_addr: &str, explicit_port: Option<u16>) -> Result<(UdpSo
 }
 
 impl FraypadServer {
-    fn new(bind_addr: &str, explicit_port: Option<u16>) -> Result<Self> {
+    fn new(bind_addr: &str, explicit_port: Option<u16>, kbm_enabled: bool) -> Result<Self> {
         let lock = acquire_instance_lock()?;
         let (socket, port) = bind_udp_socket(bind_addr, explicit_port)?;
         socket
@@ -287,7 +302,7 @@ impl FraypadServer {
             .context("Failed to set socket non-blocking.")?;
 
         println!("Welcome to Fraypad server! Building virtual devices...");
-        let backend = EvdevBackend::new()?;
+        let backend = EvdevBackend::new(kbm_enabled)?;
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
             .ok()
             .map(|s| s.trim().to_string())
@@ -297,6 +312,7 @@ impl FraypadServer {
             backend,
             Config {
                 listen_port: port,
+                kbm_enabled,
                 ..Config::default()
             },
         )
@@ -388,18 +404,20 @@ impl FraypadServer {
 struct CliArgs {
     bind: String,
     port: Option<u16>,
+    kbm_enabled: bool,
 }
 
 fn parse_args() -> Result<Option<CliArgs>> {
     let mut bind = DEFAULT_BIND.to_string();
     let mut port = None;
+    let mut kbm_enabled = true;
     let mut args = std::env::args().skip(1);
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n\nOptions:\n  -b, --bind <ADDR>  IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>  UDP port to listen on [default: {DEFAULT_PORT}]\n  -h, --help         Print help\n  -V, --version      Print version",
+                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n\nOptions:\n  -b, --bind <ADDR>    IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>    UDP port to listen on [default: {DEFAULT_PORT}]\n      --no-kbm         Disable virtual keyboard and mouse (gamepad-only)\n      --gamepad-only   Alias for --no-kbm\n  -h, --help           Print help\n  -V, --version        Print version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(None);
@@ -418,11 +436,18 @@ fn parse_args() -> Result<Option<CliArgs>> {
                         .with_context(|| format!("Invalid port '{raw}'"))?,
                 );
             }
+            "--no-kbm" | "--gamepad-only" => {
+                kbm_enabled = false;
+            }
             other => bail!("Unknown argument '{other}'. Pass --help for usage."),
         }
     }
 
-    Ok(Some(CliArgs { bind, port }))
+    Ok(Some(CliArgs {
+        bind,
+        port,
+        kbm_enabled,
+    }))
 }
 
 fn main() -> Result<()> {
@@ -436,5 +461,5 @@ fn main() -> Result<()> {
         let _ = signal(Signal::SIGTERM, SigHandler::Handler(handle_shutdown));
     }
 
-    FraypadServer::new(&cli.bind, cli.port)?.run()
+    FraypadServer::new(&cli.bind, cli.port, cli.kbm_enabled)?.run()
 }
