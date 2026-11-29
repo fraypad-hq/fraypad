@@ -230,8 +230,8 @@ fun GamepadCanvas(
                                 val hits = hitButtons(pos, btnRects, density)
                                 val overLt = btnRects[PadBtn.LT]?.contains(pos) == true
                                 val overRt = btnRects[PadBtn.RT]?.contains(pos) == true
-                                val overL = hypot(pos.x - stickGeoms[0].center.x, pos.y - stickGeoms[0].center.y) <= stickGeoms[0].radius + stickCaptureMargin
-                                val overR = hypot(pos.x - stickGeoms[1].center.x, pos.y - stickGeoms[1].center.y) <= stickGeoms[1].radius + stickCaptureMargin
+                                val overL = PadBtn.L3 !in hits && hypot(pos.x - stickGeoms[0].center.x, pos.y - stickGeoms[0].center.y) <= stickGeoms[0].radius + stickCaptureMargin
+                                val overR = PadBtn.R3 !in hits && hypot(pos.x - stickGeoms[1].center.x, pos.y - stickGeoms[1].center.y) <= stickGeoms[1].radius + stickCaptureMargin
                                 val inLeftZone = floatingLeftStick && pos.x < w * 0.48f && pos.y > h * 0.18f && hits.isEmpty() && !overLt
 
                                 if ((overL || inLeftZone) && leftStick.pointerId == null) {

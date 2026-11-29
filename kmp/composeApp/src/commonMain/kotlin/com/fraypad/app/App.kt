@@ -78,9 +78,10 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
     LaunchedEffect(gyroSteering, gyroSensitivity, isKbm, layoutEditing) {
         platform.setGyroSensitivity(gyroSensitivity)
         if (gyroSteering && !isKbm && !layoutEditing) {
-            platform.setGyroListener { steerX -> client.sendStickLeftX(steerX) }
+            platform.setGyroListener { steerX -> client.sendGyroLeftX(steerX) }
         } else {
             platform.setGyroListener(null)
+            client.sendGyroLeftX(0f)
         }
     }
 
@@ -97,7 +98,7 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                     platform.setLowLatencyWifi(true)
                 }
                 if (gyroSteering && !isKbm && !layoutEditing) {
-                    platform.setGyroListener { steerX -> client.sendStickLeftX(steerX) }
+                    platform.setGyroListener { steerX -> client.sendGyroLeftX(steerX) }
                 }
             },
         )
@@ -207,7 +208,7 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                 onToggleGyro = { enabled ->
                     gyroSteering = enabled
                     platform.saveSetting("gyro_steering", enabled.toString())
-                    if (!enabled) client.sendStickLeftX(0f)
+                    if (!enabled) client.sendGyroLeftX(0f)
                 },
                 onGyroSensitivityChanged = { sens ->
                     gyroSensitivity = sens

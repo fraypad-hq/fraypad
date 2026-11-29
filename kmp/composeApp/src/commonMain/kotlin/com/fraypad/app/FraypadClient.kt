@@ -58,6 +58,12 @@ class FraypadClient(private val platform: PlatformServices) {
     private val stateCache = HashMap<Long, Int>()
     private val stateLock = Any()
 
+    @Volatile
+    private var touchLeftX: Float = 0f
+
+    @Volatile
+    private var gyroLeftX: Float = 0f
+
     private val txQueue = ArrayDeque<ByteArray>()
     private val txLock = Any()
     private val txSignal = platform.createSignal()
@@ -187,6 +193,8 @@ class FraypadClient(private val platform: PlatformServices) {
             seqGamepad = 0
             seqKbm = 0
         }
+        touchLeftX = 0f
+        gyroLeftX = 0f
         synchronized(txLock) {
             txQueue.clear()
         }
@@ -238,13 +246,20 @@ class FraypadClient(private val platform: PlatformServices) {
         sendInput(Protocol.Codes.EV_KEY or Protocol.Codes.ROUTE_KBM, btnCode, if (pressed) 1 else 0)
     }
 
+    private fun emitCombinedLeftX() {
+        val combined = (touchLeftX + gyroLeftX).coerceIn(-1f, 1f)
+        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_X, scaleAxis(combined))
+    }
+
     fun sendStickLeft(x: Float, y: Float) {
-        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_X, scaleAxis(x))
+        touchLeftX = x
+        emitCombinedLeftX()
         sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_Y, scaleAxis(y))
     }
 
-    fun sendStickLeftX(x: Float) {
-        sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_X, scaleAxis(x))
+    fun sendGyroLeftX(x: Float) {
+        gyroLeftX = x
+        emitCombinedLeftX()
     }
 
     fun sendStickRight(x: Float, y: Float) {
@@ -255,13 +270,11 @@ class FraypadClient(private val platform: PlatformServices) {
     fun sendTriggerLeft(value: Float) {
         val v = value.coerceIn(0f, 1f)
         sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_Z, scaleTrigger(v))
-        sendButton(Protocol.Codes.BTN_TL2, v > 0.5f)
     }
 
     fun sendTriggerRight(value: Float) {
         val v = value.coerceIn(0f, 1f)
         sendInput(Protocol.Codes.EV_ABS, Protocol.Codes.ABS_RZ, scaleTrigger(v))
-        sendButton(Protocol.Codes.BTN_TR2, v > 0.5f)
     }
 
     fun sendThumbLeft(pressed: Boolean) = sendButton(Protocol.Codes.BTN_THUMBL, pressed)

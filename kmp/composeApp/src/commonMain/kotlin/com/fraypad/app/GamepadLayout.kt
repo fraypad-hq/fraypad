@@ -25,8 +25,9 @@ internal enum class PadBtn(
     D_RIGHT("→", Protocol.Codes.ABS_HAT0X),
     A("A", Protocol.Codes.BTN_SOUTH, Color(0xFF1FD161), isRound = true),
     B("B", Protocol.Codes.BTN_EAST, Color(0xFFEB383D), isRound = true),
-    X("X", Protocol.Codes.BTN_WEST, Color(0xFF33A6FA), isRound = true),
-    Y("Y", Protocol.Codes.BTN_NORTH, Color(0xFFFAC71F), isRound = true),
+    // In Linux input-event-codes.h, BTN_X == BTN_NORTH (0x133) and BTN_Y == BTN_WEST (0x134).
+    X("X", Protocol.Codes.BTN_NORTH, Color(0xFF33A6FA), isRound = true),
+    Y("Y", Protocol.Codes.BTN_WEST, Color(0xFFFAC71F), isRound = true),
     L3("L3", Protocol.Codes.BTN_THUMBL, isRound = true),
     R3("R3", Protocol.Codes.BTN_THUMBR, isRound = true),
 }
