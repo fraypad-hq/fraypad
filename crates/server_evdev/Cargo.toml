@@ -22,3 +22,15 @@ qrcode = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.deb]
+maintainer = "Atharva Potdar <atharva-potdar@users.noreply.github.com>"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+
+[package.metadata.generate-rpm]
+auto-req = "no"
+assets = [
+    { source = "target/release/fraypad", dest = "/usr/bin/fraypad", mode = "755" },
+]

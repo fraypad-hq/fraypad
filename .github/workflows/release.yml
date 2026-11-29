@@ -1,0 +1,139 @@
+name: Release Packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.6.1)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-packages:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve tag
+        id: meta
+        run: |
+          TAG="${{ github.event.release.tag_name || inputs.tag }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+
+      - name: Build static Linux binary
+        run: cargo build --release --target x86_64-unknown-linux-musl -p fraypad
+
+      - name: Build .deb and .rpm
+        run: |
+          mkdir -p dist target/release
+          cp target/x86_64-unknown-linux-musl/release/fraypad target/release/fraypad
+          cargo deb -p fraypad --target x86_64-unknown-linux-musl --no-build --no-strip -o dist/fraypad-linux-x86_64.deb
+          cargo generate-rpm -p crates/server_evdev -o dist/fraypad-linux-x86_64.rpm
+
+      - name: Upload packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ steps.meta.outputs.tag }}" \
+            dist/fraypad-linux-x86_64.deb \
+            dist/fraypad-linux-x86_64.rpm \
+            --clobber
+
+  aur:
+    needs: linux-packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish fraypad-bin to AUR
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH || secrets.AUR_SSH_PRIVATE_KEY }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ -z "$AUR_KEY" ]]; then
+            echo "No AUR SSH secret configured; skipping AUR publish."
+            exit 0
+          fi
+
+          VERSION="${TAG#v}"
+          TAR_URL="https://github.com/${REPO}/releases/download/${TAG}/fraypad-linux-x86_64.tar.gz"
+          curl -fsSL "$TAR_URL" -o /tmp/fraypad.tar.gz
+          SHA256="$(sha256sum /tmp/fraypad.tar.gz | awk '{print $1}')"
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+
+          git clone ssh://aur@aur.archlinux.org/fraypad-bin.git /tmp/aur-repo
+          cd /tmp/aur-repo
+
+          cat > PKGBUILD <<EOF
+          # Maintainer: Atharva Potdar <atharva-potdar@users.noreply.github.com>
+          pkgname=fraypad-bin
+          pkgver=${VERSION}
+          pkgrel=1
+          pkgdesc="High-performance virtual control software for Linux"
+          arch=('x86_64')
+          url="https://github.com/${REPO}"
+          license=('Apache-2.0')
+          provides=('fraypad')
+          conflicts=('fraypad')
+          source=("fraypad-\${pkgver}.tar.gz::${TAR_URL}")
+          sha256sums=('${SHA256}')
+
+          package() {
+              install -Dm755 "\$srcdir/fraypad-linux-x86_64" "\$pkgdir/usr/bin/fraypad"
+          }
+          EOF
+
+          cat > .SRCINFO <<EOF
+          pkgbase = fraypad-bin
+          	pkgdesc = High-performance virtual control software for Linux
+          	pkgver = ${VERSION}
+          	pkgrel = 1
+          	url = https://github.com/${REPO}
+          	arch = x86_64
+          	license = Apache-2.0
+          	provides = fraypad
+          	conflicts = fraypad
+          	source = fraypad-${VERSION}.tar.gz::${TAR_URL}
+          	sha256sums = ${SHA256}
+
+          pkgname = fraypad-bin
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR package already at v${VERSION}; nothing to push."
+            exit 0
+          fi
+          git commit -m "Update fraypad-bin to v${VERSION}"
+          git push origin HEAD:master
