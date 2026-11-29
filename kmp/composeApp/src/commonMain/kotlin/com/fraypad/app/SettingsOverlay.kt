@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SettingsOverlay(
     initialServer: String,
+    isConnected: Boolean,
     scanning: Boolean,
     hasScanned: Boolean,
     discoveryError: String?,
@@ -186,9 +187,9 @@ internal fun SettingsOverlay(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BarButton("Save & Connect", accent = Color(0xFF245C3B)) { onSaveAndConnect(text) }
-                BarButton("Reconnect") { onReconnect(text) }
-                BarButton("Disconnect", accent = Color(0xFF522328), onClick = onDisconnect)
+                BarButton("Save & Reconnect", accent = Color(0xFF245C3B)) { onReconnect(text) }
+                BarButton("Connect", enabled = !isConnected) { onSaveAndConnect(text) }
+                BarButton("Disconnect", accent = Color(0xFF522328), enabled = isConnected, onClick = onDisconnect)
             }
         }
 

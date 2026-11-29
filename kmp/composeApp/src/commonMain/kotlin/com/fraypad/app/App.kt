@@ -191,6 +191,7 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
         if (showSettings) {
             SettingsOverlay(
                 initialServer = serverAddr,
+                isConnected = client.connState != ConnState.Disconnected,
                 scanning = client.discoveryScanning,
                 hasScanned = client.hasScannedLan,
                 discoveryError = client.discoveryError,

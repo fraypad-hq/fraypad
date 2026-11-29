@@ -33,20 +33,24 @@ import kotlin.math.roundToInt
 internal fun BarButton(
     text: String,
     accent: Color = Color(0xFF1D222E),
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val bg = if (enabled) accent else Color(0xFF151820)
+    val borderCol = if (enabled) Color(0xFF333C4D) else Color(0xFF262B36)
+    val textCol = if (enabled) Color(0xFFE6ECF5) else Color(0xFF5D6675)
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(accent)
-            .border(1.dp, Color(0xFF333C4D), RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .background(bg)
+            .border(1.dp, borderCol, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(
             text = text,
-            style = TextStyle(color = Color(0xFFE6ECF5), fontSize = 13.sp, fontWeight = FontWeight.Medium),
+            style = TextStyle(color = textCol, fontSize = 13.sp, fontWeight = FontWeight.Medium),
         )
     }
 }

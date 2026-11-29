@@ -138,7 +138,7 @@ class FraypadClient(private val platform: PlatformServices) {
     }
 
     fun connect() {
-        disconnect(sendBye = false)
+        disconnect(sendBye = true)
         val sock = try {
             platform.openUdpSocket()
         } catch (e: Exception) {
