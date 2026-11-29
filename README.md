@@ -24,25 +24,27 @@ A lightweight Rust server on your PC receives authenticated, `ChaCha20-Poly1305`
 
 ## Quick start
 
-### 1. Allow `uinput` access on Linux
+### 1. Install and run the server
+
+Install via your package manager, crates.io, or a release binary from [Releases](https://github.com/fraypad-hq/fraypad/releases):
+
+- **Arch Linux (AUR):** `yay -S fraypad-bin`
+- **Debian / Ubuntu / Fedora / openSUSE:** download the `.deb` or `.rpm` from [Releases](https://github.com/fraypad-hq/fraypad/releases)
+- **crates.io:** `cargo install fraypad`
+
+Then start the server:
 
 ```sh
-sudo cp packaging/udev/99-fraypad.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput
-```
-
-*(The rule uses `TAG+="uaccess"` so only the active local desktop session gets `/dev/uinput` access; no `GROUP="input"` or relogin required.)*
-
-### 2. Run the server
-
-Install from crates.io or grab the tarball from [Releases](https://github.com/fraypad-hq/fraypad/releases):
-
-```sh
-cargo install fraypad
 fraypad
 ```
 
-On startup, `fraypad` prints your LAN IP, a terminal QR code, and a 6-digit pairing PIN. If port `54321` is already in use and `--port` was not passed, it falls back across `54321..=54325`.
+If `/dev/uinput` is not yet accessible, `fraypad` prompts to install the `uaccess` udev rule (`/etc/udev/rules.d/99-fraypad.rules`) automatically. You can also manage the rule or a `systemd` user service directly:
+
+- `fraypad install-rule` / `fraypad uninstall-rule`: install or remove the `/dev/uinput` `uaccess` udev rule
+- `fraypad install-service` / `fraypad uninstall-service`: enable or remove the auto-start `systemd --user` service
+- `fraypad pair`: print the LAN IP, QR code, and current pairing PIN for a running server or service
+
+On startup, `fraypad` prints your LAN IP, a terminal QR code, and a 6-digit pairing PIN (rotating every 5 minutes). If port `54321` is already in use and `--port` was not passed, it falls back across `54321..=54325`.
 
 Options:
 - `-b, --bind <ADDR>`: bind address (default `0.0.0.0`)
@@ -53,7 +55,7 @@ Options:
 
 Make sure your firewall allows inbound UDP on your chosen port (default `54321`). Each `Fraypad Gamepad (P1..P4)` appears when a client connects and is torn down when it disconnects.
 
-### 3. Run the phone (or desktop) app
+### 2. Run the phone (or desktop) app
 
 Download `fraypad-android.apk` from [Releases](https://github.com/fraypad-hq/fraypad/releases), or build from source:
 

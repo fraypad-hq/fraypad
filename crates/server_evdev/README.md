@@ -9,8 +9,15 @@ a shared virtual keyboard and mouse over `uinput`.
 
 ```sh
 cargo install fraypad
-fraypad --port 54321
+fraypad
+```
+
+On first run, `fraypad` offers to install the `/dev/uinput` udev rule if needed (`fraypad install-rule`). You can also set up auto-start via `systemd --user`:
+
+```sh
+fraypad install-service
+fraypad pair
 ```
 
 See the [repository README](https://github.com/fraypad-hq/fraypad#readme) for
-`udev` permissions and client setup.
+package downloads (`.deb`, `.rpm`, AUR) and client setup.
