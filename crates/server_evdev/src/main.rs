@@ -1,5 +1,6 @@
 //! Linux `uinput`/`evdev` UDP server binary for Fraypad.
 
+mod udev;
 mod uinput;
 
 use std::collections::{HashMap, VecDeque};
@@ -385,6 +386,7 @@ impl FraypadServer {
         rekey: bool,
     ) -> Result<Self> {
         let lock = acquire_instance_lock()?;
+        udev::ensure_uinput_access()?;
         let server_key = load_or_create_server_key(rekey)?;
         let pin = generate_pin();
         let (socket, port) = bind_udp_socket(bind_addr, explicit_port)?;
@@ -520,6 +522,12 @@ impl FraypadServer {
     }
 }
 
+enum CliCommand {
+    Run(CliArgs),
+    InstallRule { elevated: bool },
+    UninstallRule { elevated: bool },
+}
+
 struct CliArgs {
     bind: String,
     port: Option<u16>,
@@ -528,19 +536,48 @@ struct CliArgs {
     rekey: bool,
 }
 
-fn parse_args() -> Result<Option<CliArgs>> {
+fn parse_elevated_flag(subcommand: &str, args: &mut impl Iterator<Item = String>) -> Result<bool> {
+    let mut elevated = false;
+    for arg in args {
+        match arg.as_str() {
+            "--elevated" => elevated = true,
+            "-h" | "--help" => {
+                println!("Usage: fraypad {subcommand}");
+                std::process::exit(0);
+            }
+            other => bail!("Unknown argument '{other}' for '{subcommand}'. Pass --help for usage."),
+        }
+    }
+    Ok(elevated)
+}
+
+fn parse_args() -> Result<Option<CliCommand>> {
     let mut bind = DEFAULT_BIND.to_string();
     let mut port = None;
     let mut kbm_enabled = true;
     let mut discover_enabled = true;
     let mut rekey = false;
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+
+    match args.peek().map(String::as_str) {
+        Some("install-rule") => {
+            args.next();
+            let elevated = parse_elevated_flag("install-rule", &mut args)?;
+            return Ok(Some(CliCommand::InstallRule { elevated }));
+        }
+        Some("uninstall-rule") => {
+            args.next();
+            let elevated = parse_elevated_flag("uninstall-rule", &mut args)?;
+            return Ok(Some(CliCommand::UninstallRule { elevated }));
+        }
+        _ => {}
+    }
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n\nOptions:\n  -b, --bind <ADDR>    IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>    UDP port to listen on [default: {DEFAULT_PORT}]\n      --no-kbm         Disable virtual keyboard and mouse (gamepad-only)\n      --gamepad-only   Alias for --no-kbm\n      --no-discover    Disable LAN Discover/Announce broadcasts\n      --rekey          Regenerate the persistent server pairing key\n  -h, --help           Print help\n  -V, --version        Print version",
+                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n       fraypad <COMMAND>\n\nCommands:\n  install-rule     Install udev rule for /dev/uinput access\n  uninstall-rule   Remove the installed /dev/uinput udev rule\n\nOptions:\n  -b, --bind <ADDR>    IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>    UDP port to listen on [default: {DEFAULT_PORT}]\n      --no-kbm         Disable virtual keyboard and mouse (gamepad-only)\n      --gamepad-only   Alias for --no-kbm\n      --no-discover    Disable LAN Discover/Announce broadcasts\n      --rekey          Regenerate the persistent server pairing key\n  -h, --help           Print help\n  -V, --version        Print version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(None);
@@ -572,32 +609,38 @@ fn parse_args() -> Result<Option<CliArgs>> {
         }
     }
 
-    Ok(Some(CliArgs {
+    Ok(Some(CliCommand::Run(CliArgs {
         bind,
         port,
         kbm_enabled,
         discover_enabled,
         rekey,
-    }))
+    })))
 }
 
 fn main() -> Result<()> {
-    let Some(cli) = parse_args()? else {
+    let Some(cmd) = parse_args()? else {
         return Ok(());
     };
 
-    // SAFETY: `handle_shutdown` only performs an async-signal-safe atomic store.
-    unsafe {
-        let _ = signal(Signal::SIGINT, SigHandler::Handler(handle_shutdown));
-        let _ = signal(Signal::SIGTERM, SigHandler::Handler(handle_shutdown));
-    }
+    match cmd {
+        CliCommand::InstallRule { elevated } => udev::install_rule(elevated),
+        CliCommand::UninstallRule { elevated } => udev::uninstall_rule(elevated),
+        CliCommand::Run(cli) => {
+            // SAFETY: `handle_shutdown` only performs an async-signal-safe atomic store.
+            unsafe {
+                let _ = signal(Signal::SIGINT, SigHandler::Handler(handle_shutdown));
+                let _ = signal(Signal::SIGTERM, SigHandler::Handler(handle_shutdown));
+            }
 
-    FraypadServer::new(
-        &cli.bind,
-        cli.port,
-        cli.kbm_enabled,
-        cli.discover_enabled,
-        cli.rekey,
-    )?
-    .run()
+            FraypadServer::new(
+                &cli.bind,
+                cli.port,
+                cli.kbm_enabled,
+                cli.discover_enabled,
+                cli.rekey,
+            )?
+            .run()
+        }
+    }
 }
