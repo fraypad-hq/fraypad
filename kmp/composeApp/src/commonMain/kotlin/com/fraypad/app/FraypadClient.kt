@@ -218,6 +218,33 @@ class FraypadClient(private val platform: PlatformServices) {
         }
     }
 
+    fun neutralizeAll() {
+        val slot = playerSlot
+        if (socket == null || connState != ConnState.Connected || slot < 0) return
+        val packets = synchronized(stateLock) {
+            val out = ArrayList<Protocol.Packet>()
+            for ((key, value) in stateCache) {
+                if (value == 0) continue
+                val eventType = ((key ushr 16) and 0xFFFFL).toInt()
+                val code = (key and 0xFFFFL).toInt()
+                val isKbm = (eventType and Protocol.Codes.ROUTE_KBM) != 0
+                val seq = if (isKbm) {
+                    seqKbm = (seqKbm + 1) and 0xFFFF
+                    seqKbm
+                } else {
+                    seqGamepad = (seqGamepad + 1) and 0xFFFF
+                    seqGamepad
+                }
+                out.add(Protocol.Packet.input(slot, seq, eventType, code, 0))
+            }
+            stateCache.clear()
+            out
+        }
+        for (pkt in packets) {
+            enqueueSend(pkt.toBytes())
+        }
+    }
+
     private fun sendInput(eventType: Int, code: Int, value: Int) {
         if (socket == null || connState != ConnState.Connected) return
         val slot = playerSlot

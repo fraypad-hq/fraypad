@@ -24,6 +24,12 @@ interface PlatformServices {
     fun currentTimeMs(): Long
     fun spawnDaemon(name: String, block: () -> Unit)
     fun sleepMs(ms: Long)
+    fun setGyroListener(listener: ((steerX: Float) -> Unit)?)
+    fun setGyroSensitivity(sensitivity: Float)
+    fun calibrateGyro()
+    fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?)
+    fun exportJsonFile(suggestedName: String, content: String, onDone: (Boolean) -> Unit)
+    fun importJsonFile(onResult: (String?) -> Unit)
 }
 
 expect fun createPlatformServices(): PlatformServices

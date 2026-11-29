@@ -1,8 +1,11 @@
 package com.fraypad.app
 
+import java.awt.FileDialog
+import java.awt.Frame
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
+import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -60,6 +63,7 @@ class DesktopPlatformServices : PlatformServices {
             synchronized(lock) { lock.wait(timeoutMs) }
         }
     }
+
     override fun rumble(strong: Int, weak: Int, durationMs: Int) = Unit
     override fun hapticTap(durationMs: Int) = Unit
     override fun setLowLatencyWifi(enabled: Boolean) = Unit
@@ -84,6 +88,35 @@ class DesktopPlatformServices : PlatformServices {
 
     override fun sleepMs(ms: Long) {
         Thread.sleep(ms)
+    }
+
+    override fun setGyroListener(listener: ((steerX: Float) -> Unit)?) = Unit
+    override fun setGyroSensitivity(sensitivity: Float) = Unit
+    override fun calibrateGyro() = Unit
+    override fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?) = Unit
+
+    override fun exportJsonFile(suggestedName: String, content: String, onDone: (Boolean) -> Unit) {
+        val ok = runCatching {
+            val dlg = FileDialog(null as Frame?, "Export Fraypad Layout", FileDialog.SAVE)
+            dlg.file = suggestedName
+            dlg.isVisible = true
+            val dir = dlg.directory ?: return@runCatching false
+            val file = dlg.file ?: return@runCatching false
+            File(dir, file).writeText(content)
+            true
+        }.getOrDefault(false)
+        onDone(ok)
+    }
+
+    override fun importJsonFile(onResult: (String?) -> Unit) {
+        val text = runCatching {
+            val dlg = FileDialog(null as Frame?, "Import Fraypad Layout", FileDialog.LOAD)
+            dlg.isVisible = true
+            val dir = dlg.directory ?: return@runCatching null
+            val file = dlg.file ?: return@runCatching null
+            File(dir, file).readText()
+        }.getOrNull()
+        onResult(text)
     }
 }
 

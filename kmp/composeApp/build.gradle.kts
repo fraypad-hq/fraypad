@@ -52,7 +52,7 @@ android {
         applicationId = "com.fraypad.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 3
+        versionCode = 4
         versionName = "0.4.1"
     }
 
@@ -80,6 +80,7 @@ android {
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             val relSigning = signingConfigs.getByName("release")
             if (relSigning.storeFile != null) {
                 signingConfig = relSigning

@@ -3,6 +3,10 @@ package com.fraypad.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.VibrationEffect
@@ -13,6 +17,8 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -71,6 +77,40 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
         wm?.createWifiLock(mode, "fraypad:lowlatency")?.apply { setReferenceCounted(false) }
     }
 
+    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val rotSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+    private var gyroCallback: ((Float) -> Unit)? = null
+    private var gyroSensitivity: Float = 1.5f
+    private var zeroPitchRad: Float? = null
+    private var lastPitchRad: Float = 0f
+
+    private val sensorListener = object : SensorEventListener {
+        private val rotMatrix = FloatArray(9)
+        private val orientation = FloatArray(3)
+
+        override fun onSensorChanged(event: SensorEvent) {
+            val cb = gyroCallback ?: return
+            SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+            SensorManager.getOrientation(rotMatrix, orientation)
+            // In landscape orientation, orientation[1] (pitch) tracks left/right tilt steering.
+            val pitch = orientation[1]
+            lastPitchRad = pitch
+            val zero = zeroPitchRad ?: pitch.also { zeroPitchRad = it }
+            val deltaDeg = Math.toDegrees((pitch - zero).toDouble()).toFloat()
+            val deadzone = 1.0f
+            val maxAngle = (32f / gyroSensitivity).coerceIn(8f, 55f)
+            val steer = if (abs(deltaDeg) < deadzone) {
+                0f
+            } else {
+                val sign = if (deltaDeg > 0f) -1f else 1f
+                sign * ((abs(deltaDeg) - deadzone) / (maxAngle - deadzone)).coerceIn(0f, 1f)
+            }
+            cb(steer)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
     override fun openUdpSocket(): UdpSocketHandle = AndroidUdpSocket()
 
     override fun createSignal(): ThreadSignal = object : ThreadSignal {
@@ -117,7 +157,7 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     override fun loadSetting(key: String): String? = prefs.getString(key, null)
 
     override fun saveSetting(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
+        prefs.edit().putString(key, value).commit()
     }
 
     override fun copyToClipboard(text: String) {
@@ -140,10 +180,44 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     override fun sleepMs(ms: Long) {
         Thread.sleep(ms)
     }
+
+    override fun setGyroListener(listener: ((steerX: Float) -> Unit)?) {
+        gyroCallback = listener
+        sensorManager?.unregisterListener(sensorListener)
+        if (listener != null && rotSensor != null) {
+            zeroPitchRad = null
+            sensorManager?.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_GAME)
+        }
+    }
+
+    override fun setGyroSensitivity(sensitivity: Float) {
+        gyroSensitivity = sensitivity.coerceIn(0.5f, 3.5f)
+    }
+
+    override fun calibrateGyro() {
+        zeroPitchRad = lastPitchRad
+    }
+
+    override fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?) {
+        AndroidContextHolder.onPause = onPause
+        AndroidContextHolder.onResume = onResume
+    }
+
+    override fun exportJsonFile(suggestedName: String, content: String, onDone: (Boolean) -> Unit) {
+        AndroidContextHolder.launchExport(suggestedName, content, onDone)
+    }
+
+    override fun importJsonFile(onResult: (String?) -> Unit) {
+        AndroidContextHolder.launchImport(onResult)
+    }
 }
 
 internal object AndroidContextHolder {
     lateinit var appContext: Context
+    var onPause: (() -> Unit)? = null
+    var onResume: (() -> Unit)? = null
+    var launchExport: (String, String, (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(false) }
+    var launchImport: ((String?) -> Unit) -> Unit = { cb -> cb(null) }
 }
 
 actual fun createPlatformServices(): PlatformServices =
