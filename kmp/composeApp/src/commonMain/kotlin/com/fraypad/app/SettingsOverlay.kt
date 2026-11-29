@@ -106,9 +106,9 @@ internal fun SettingsOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                BarButton(if (scanning) "Scanning..." else "Scan LAN", onClick = onScanLan)
+                BarButton(if (scanning) "Scanning..." else "Scan LAN", enabled = !scanning, onClick = onScanLan)
                 when {
-                    scanning -> {
+                    scanning && discoveredServers.isEmpty() -> {
                         BasicText(
                             "Looking for servers on LAN...",
                             style = TextStyle(color = Color(0xFF9FB0CC), fontSize = 12.sp),

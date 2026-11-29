@@ -58,7 +58,7 @@ internal fun jvmBroadcastAddresses(): List<String> {
     runCatching {
         val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
         for (iface in ifaces) {
-            if (!iface.isUp || iface.isLoopback) continue
+            if (!iface.isUp || iface.isLoopback || iface.isPointToPoint) continue
             for (ia in iface.interfaceAddresses) {
                 val bcast = ia.broadcast?.hostAddress ?: continue
                 addrs.add(bcast)

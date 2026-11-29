@@ -81,7 +81,7 @@ class FraypadClient(private val platform: PlatformServices) {
     fun scanLan(
         basePort: Int = Protocol.DEFAULT_PORT,
         portCount: Int = Protocol.DISCOVERY_PORT_COUNT,
-        timeoutMs: Int = 1200,
+        timeoutMs: Int = 900,
     ) {
         if (discoveryScanning) return
         Snapshot.withMutableSnapshot {
@@ -102,16 +102,31 @@ class FraypadClient(private val platform: PlatformServices) {
                     sock.setBroadcast(true)
                     val probe = Protocol.Packet(Protocol.Kind.Discover).toBytes()
                     val targets = platform.broadcastAddresses().ifEmpty { listOf("255.255.255.255") }
-                    for (target in targets) {
-                        for (offset in 0 until portCount) {
-                            runCatching { sock.send(target, basePort + offset, probe) }
+                    fun sendPort(port: Int) {
+                        for (target in targets) {
+                            runCatching { sock.send(target, port, probe) }
+                        }
+                        if (host != "127.0.0.1" && host.isNotBlank()) {
+                            runCatching { sock.send(host, port, probe) }
                         }
                     }
-                    val deadline = platform.currentTimeMs() + timeoutMs
+
+                    val startMs = platform.currentTimeMs()
+                    var deadline = startMs + timeoutMs
+                    var probedFallback = false
+                    sendPort(basePort)
+
                     while (true) {
-                        val remaining = (deadline - platform.currentTimeMs()).toInt()
+                        val now = platform.currentTimeMs()
+                        val remaining = (deadline - now).toInt()
                         if (remaining <= 0) break
-                        val dgram = sock.receiveFrom(remaining.coerceAtMost(250)) ?: continue
+                        if (!probedFallback && found.isEmpty() && now - startMs >= 200L) {
+                            probedFallback = true
+                            for (offset in 1 until portCount) {
+                                sendPort(basePort + offset)
+                            }
+                        }
+                        val dgram = sock.receiveFrom(remaining.coerceAtMost(120)) ?: continue
                         val info = Protocol.parseAnnounce(dgram.data) ?: continue
                         val srv = DiscoveredServer(
                             host = dgram.senderHost,
@@ -119,7 +134,17 @@ class FraypadClient(private val platform: PlatformServices) {
                             name = info.name,
                             activeSlots = info.activeSlots,
                         )
-                        found[srv.address] = srv
+                        if (found.put(srv.address, srv) == null) {
+                            val partial = found.values.toList()
+                            Snapshot.withMutableSnapshot {
+                                discoveredServers = partial
+                            }
+                            // Once a server replies, wrap up quickly instead of spinning.
+                            val settleDeadline = platform.currentTimeMs() + 150L
+                            if (settleDeadline < deadline) {
+                                deadline = settleDeadline
+                            }
+                        }
                     }
                 } catch (e: Exception) {
                     scanErr = e.message ?: "LAN scan failed"
