@@ -1,8 +1,9 @@
 //! Wire-format definitions and Linux `evdev` constants for Fraypad.
 //!
-//! Every datagram exchanged between a Fraypad client and server is a fixed
+//! Packets exchanged between a Fraypad client and server start with a fixed
 //! 16-byte little-endian [`Packet`] carrying a handshake, input event,
-//! heartbeat/pong, rumble feedback, or resync request.
+//! heartbeat/pong, rumble feedback, resync request, or LAN discovery message
+//! (`Announce` may append up to 48 UTF-8 bytes of server name).
 //!
 //! # Example
 //!
