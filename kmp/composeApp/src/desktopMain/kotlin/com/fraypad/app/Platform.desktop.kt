@@ -73,3 +73,13 @@ class DesktopPlatformServices : PlatformServices {
 actual fun createPlatformServices(): PlatformServices = DesktopPlatformServices()
 
 actual fun Modifier.padSystemGestureExclusion(): Modifier = this
+
+actual fun sha256(data: ByteArray): ByteArray = jvmSha256(data)
+actual fun randomBytes(len: Int): ByteArray = jvmRandomBytes(len)
+actual fun x25519(scalar: ByteArray, uCoord: ByteArray): ByteArray = jvmX25519(scalar, uCoord)
+actual fun aeadSeal(key: ByteArray, nonce: ByteArray, aad: ByteArray, plaintext: ByteArray): Pair<ByteArray, ByteArray> =
+    jvmAeadSeal(key, nonce, aad, plaintext)
+actual fun aeadOpen(key: ByteArray, nonce: ByteArray, aad: ByteArray, ct: ByteArray, tag: ByteArray): ByteArray? =
+    jvmAeadOpen(key, nonce, aad, ct, tag)
+actual fun base64UrlEncode(bytes: ByteArray): String = jvmBase64UrlEncode(bytes)
+actual fun base64UrlDecode(str: String): ByteArray? = jvmBase64UrlDecode(str)

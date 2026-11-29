@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -57,6 +57,7 @@ internal fun SettingsOverlay(
     onSaveAndConnect: (String) -> Unit,
     onReconnect: (String) -> Unit,
     onDisconnect: () -> Unit,
+    onUnpair: () -> Unit,
     onClose: () -> Unit,
 ) {
     var text by remember(initialServer) { mutableStateOf(initialServer) }
@@ -79,7 +80,8 @@ internal fun SettingsOverlay(
     ) {
         Column(
             modifier = Modifier
-                .width(460.dp)
+                .fillMaxWidth(0.75f)
+                .widthIn(max = 380.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color(0xFF151922))
                 .border(1.5.dp, Color(0xFF333D52), RoundedCornerShape(14.dp))
@@ -197,6 +199,7 @@ internal fun SettingsOverlay(
                 BarButton("Save & Reconnect", accent = Color(0xFF245C3B)) { onReconnect(text) }
                 BarButton("Connect", enabled = !isConnected) { onSaveAndConnect(text) }
                 BarButton("Disconnect", accent = Color(0xFF522328), enabled = isConnected, onClick = onDisconnect)
+                BarButton("Unpair", accent = Color(0xFF3D2A2E), onClick = onUnpair)
             }
         }
 
@@ -210,7 +213,8 @@ internal fun SettingsOverlay(
             ) {
                 Column(
                     modifier = Modifier
-                        .width(380.dp)
+                        .fillMaxWidth(0.90f)
+                        .widthIn(max = 380.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF1A202C))
                         .border(1.5.dp, Color(0xFF3E4B63), RoundedCornerShape(12.dp))

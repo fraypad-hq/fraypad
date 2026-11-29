@@ -60,8 +60,9 @@ class ProtocolTest {
             playerId = 2,
             value = 54321,
         ).toBytes()
+        val serverId = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
         val name = "fraypad-box".encodeToByteArray()
-        val datagram = header + name
+        val datagram = header + serverId + name
         val info = Protocol.parseAnnounce(datagram)
         assertNotNull(info)
         assertEquals(2, info.activeSlots)

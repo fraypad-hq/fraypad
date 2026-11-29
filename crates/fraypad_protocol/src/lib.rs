@@ -17,6 +17,8 @@
 //! ```
 
 use bytemuck::{Pod, Zeroable};
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, Tag, aead::AeadInPlace};
+use sha2::{Digest, Sha256};
 
 /// Magic header (`0xF3A9`) identifying Fraypad protocol packets.
 pub const PACKET_MAGIC: u16 = 0xF3A9;
@@ -27,12 +29,31 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// Fixed byte size of a serialized [`Packet`].
 pub const PACKET_SIZE: usize = 16;
 
+/// Byte length of the server identity fingerprint in [`PacketKind::Announce`].
+pub const SERVER_ID_LEN: usize = 8;
+
 /// Maximum UTF-8 byte length of the optional server name suffix in an
 /// [`PacketKind::Announce`] datagram.
 pub const MAX_ANNOUNCE_NAME_LEN: usize = 48;
 
 /// Maximum serialized byte size of a [`PacketKind::Announce`] datagram.
-pub const MAX_ANNOUNCE_SIZE: usize = PACKET_SIZE + MAX_ANNOUNCE_NAME_LEN;
+pub const MAX_ANNOUNCE_SIZE: usize = PACKET_SIZE + SERVER_ID_LEN + MAX_ANNOUNCE_NAME_LEN;
+
+/// Direction byte for client-to-server AEAD nonces.
+pub const DIR_C2S: u8 = 1;
+
+/// Direction byte for server-to-client AEAD nonces.
+pub const DIR_S2C: u8 = 2;
+
+/// Byte size of an AEAD-wrapped [`Packet`]: `seq (8B) | ciphertext (16B) | tag (16B)`.
+pub const ENCRYPTED_PACKET_SIZE: usize = 8 + PACKET_SIZE + 16;
+
+/// Byte size of a [`PacketKind::PairReq`] datagram: `header (16B) | client_pk (32B)`.
+pub const PAIR_REQ_SIZE: usize = PACKET_SIZE + 32;
+
+/// Byte size of a [`PacketKind::PairResp`] datagram:
+/// `header (16B) | server_pk (32B) | ciphertext (32B) | tag (16B)`.
+pub const PAIR_RESP_SIZE: usize = PACKET_SIZE + 32 + 32 + 16;
 
 /// A fixed-size 16-byte Fraypad UDP datagram.
 #[repr(C)]
@@ -82,6 +103,10 @@ pub enum PacketKind {
     Discover = 9,
     /// Server-to-client unicast discovery reply carrying slots, port, and optional name.
     Announce = 10,
+    /// Client-to-server pairing request carrying an ephemeral X25519 public key.
+    PairReq = 11,
+    /// Server-to-client pairing response carrying server X25519 public key and wrapped secret.
+    PairResp = 12,
 }
 
 impl PacketKind {
@@ -100,6 +125,8 @@ impl PacketKind {
             8 => Some(Self::Resync),
             9 => Some(Self::Discover),
             10 => Some(Self::Announce),
+            11 => Some(Self::PairReq),
+            12 => Some(Self::PairResp),
             _ => None,
         }
     }
@@ -323,9 +350,10 @@ impl Packet {
     /// Parses and validates a packet from raw datagram bytes.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let packet: &Self = bytemuck::try_from_bytes(bytes).ok()?;
+        let arr: [u8; PACKET_SIZE] = bytes.try_into().ok()?;
+        let packet: Self = bytemuck::cast(arr);
         if packet.is_valid() {
-            Some(*packet)
+            Some(packet)
         } else {
             None
         }
@@ -360,22 +388,214 @@ pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Encodes a [`PacketKind::Announce`] datagram (16-byte header + up to
+/// Computes the 8-byte server identity fingerprint from a 32-byte server key.
+#[must_use]
+pub fn server_fingerprint(key: &[u8; 32]) -> [u8; SERVER_ID_LEN] {
+    let hash = Sha256::digest(key);
+    let mut id = [0u8; SERVER_ID_LEN];
+    id.copy_from_slice(&hash[..SERVER_ID_LEN]);
+    id
+}
+
+const fn aead_nonce(dir: u8, seq: u64) -> [u8; 12] {
+    let seq_le = seq.to_le_bytes();
+    [
+        dir, 0, 0, 0, seq_le[0], seq_le[1], seq_le[2], seq_le[3], seq_le[4], seq_le[5], seq_le[6],
+        seq_le[7],
+    ]
+}
+
+/// Encrypts and authenticates a [`Packet`] using `ChaCha20-Poly1305`.
+#[must_use]
+pub fn seal_packet(
+    key: &[u8; 32],
+    dir: u8,
+    seq: u64,
+    packet: Packet,
+) -> [u8; ENCRYPTED_PACKET_SIZE] {
+    let seq_bytes = seq.to_le_bytes();
+    let nonce_bytes = aead_nonce(dir, seq);
+    let mut buf = packet.to_bytes();
+    let cipher = ChaCha20Poly1305::new(key.into());
+    let tag = cipher
+        .encrypt_in_place_detached(Nonce::from_slice(&nonce_bytes), &seq_bytes, &mut buf)
+        .expect("ChaCha20-Poly1305 encryption of fixed 16-byte packet never fails");
+
+    let mut out = [0u8; ENCRYPTED_PACKET_SIZE];
+    out[..8].copy_from_slice(&seq_bytes);
+    out[8..8 + PACKET_SIZE].copy_from_slice(&buf);
+    out[8 + PACKET_SIZE..].copy_from_slice(tag.as_slice());
+    out
+}
+
+/// Decrypts and verifies an AEAD-wrapped [`Packet`], returning `(seq, packet)` on success.
+#[must_use]
+pub fn open_packet(key: &[u8; 32], dir: u8, bytes: &[u8]) -> Option<(u64, Packet)> {
+    if bytes.len() != ENCRYPTED_PACKET_SIZE {
+        return None;
+    }
+    let seq_bytes: [u8; 8] = bytes[..8].try_into().ok()?;
+    let seq = u64::from_le_bytes(seq_bytes);
+    if seq == 0 {
+        return None;
+    }
+    let nonce_bytes = aead_nonce(dir, seq);
+    let mut buf: [u8; PACKET_SIZE] = bytes[8..8 + PACKET_SIZE].try_into().ok()?;
+    let tag = Tag::from_slice(&bytes[8 + PACKET_SIZE..]);
+    let cipher = ChaCha20Poly1305::new(key.into());
+    cipher
+        .decrypt_in_place_detached(Nonce::from_slice(&nonce_bytes), &seq_bytes, &mut buf, tag)
+        .ok()?;
+    let packet = Packet::from_bytes(&buf)?;
+    Some((seq, packet))
+}
+
+/// 64-packet sliding-window replay filter for `u64` sequence numbers.
+#[derive(Debug, Copy, Clone, Default)]
+pub struct ReplayWindow {
+    max_seq: u64,
+    bitmap: u64,
+}
+
+impl ReplayWindow {
+    /// Creates an empty replay window starting at sequence `0`.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            max_seq: 0,
+            bitmap: 0,
+        }
+    }
+
+    /// Returns `true` and records `seq` if it is non-zero, unseen, and within the 64-packet window.
+    pub const fn check_and_accept(&mut self, seq: u64) -> bool {
+        if seq == 0 {
+            return false;
+        }
+        if seq > self.max_seq {
+            let shift = seq - self.max_seq;
+            self.bitmap = if shift >= 64 { 0 } else { self.bitmap << shift };
+            self.bitmap |= 1;
+            self.max_seq = seq;
+            return true;
+        }
+        let diff = self.max_seq - seq;
+        if diff >= 64 {
+            return false;
+        }
+        let mask = 1u64 << diff;
+        if self.bitmap & mask != 0 {
+            return false;
+        }
+        self.bitmap |= mask;
+        true
+    }
+}
+
+/// Derives the 32-byte key used to wrap the server key during PIN-authenticated pairing.
+#[must_use]
+pub fn derive_pair_wrap_key(shared_secret: &[u8; 32], pin: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"fraypad-pair-v1:");
+    hasher.update(shared_secret);
+    hasher.update(pin.as_bytes());
+    hasher.finalize().into()
+}
+
+/// Encodes a [`PacketKind::PairReq`] datagram carrying an X25519 public key.
+#[must_use]
+pub fn encode_pair_req(client_pk: &[u8; 32]) -> [u8; PAIR_REQ_SIZE] {
+    let mut out = [0u8; PAIR_REQ_SIZE];
+    out[..PACKET_SIZE].copy_from_slice(&Packet::new(PacketKind::PairReq).to_bytes());
+    out[PACKET_SIZE..].copy_from_slice(client_pk);
+    out
+}
+
+/// Decodes a [`PacketKind::PairReq`] datagram into the client's X25519 public key.
+#[must_use]
+pub fn decode_pair_req(bytes: &[u8]) -> Option<[u8; 32]> {
+    if bytes.len() != PAIR_REQ_SIZE {
+        return None;
+    }
+    let header = Packet::from_bytes(&bytes[..PACKET_SIZE])?;
+    if header.kind() != Some(PacketKind::PairReq) {
+        return None;
+    }
+    bytes[PACKET_SIZE..].try_into().ok()
+}
+
+/// Encrypts `server_key` into a [`PacketKind::PairResp`] datagram using `shared_secret` and `pin`.
+#[must_use]
+pub fn seal_pair_resp(
+    shared_secret: &[u8; 32],
+    pin: &str,
+    server_pk: &[u8; 32],
+    server_key: &[u8; 32],
+) -> [u8; PAIR_RESP_SIZE] {
+    let wrap_key = derive_pair_wrap_key(shared_secret, pin);
+    let mut buf = *server_key;
+    let nonce = [0u8; 12];
+    let cipher = ChaCha20Poly1305::new((&wrap_key).into());
+    let tag = cipher
+        .encrypt_in_place_detached(Nonce::from_slice(&nonce), server_pk, &mut buf)
+        .expect("ChaCha20-Poly1305 encryption of 32-byte key never fails");
+
+    let mut out = [0u8; PAIR_RESP_SIZE];
+    out[..PACKET_SIZE].copy_from_slice(&Packet::new(PacketKind::PairResp).to_bytes());
+    out[PACKET_SIZE..PACKET_SIZE + 32].copy_from_slice(server_pk);
+    out[PACKET_SIZE + 32..PACKET_SIZE + 64].copy_from_slice(&buf);
+    out[PACKET_SIZE + 64..].copy_from_slice(tag.as_slice());
+    out
+}
+
+/// Decrypts a [`PacketKind::PairResp`] datagram using `shared_secret` and `pin`.
+#[must_use]
+pub fn open_pair_resp_with_secret(
+    shared_secret: &[u8; 32],
+    pin: &str,
+    bytes: &[u8],
+) -> Option<[u8; 32]> {
+    if bytes.len() != PAIR_RESP_SIZE {
+        return None;
+    }
+    let header = Packet::from_bytes(&bytes[..PACKET_SIZE])?;
+    if header.kind() != Some(PacketKind::PairResp) {
+        return None;
+    }
+    let server_pk = &bytes[PACKET_SIZE..PACKET_SIZE + 32];
+    let mut buf: [u8; 32] = bytes[PACKET_SIZE + 32..PACKET_SIZE + 64].try_into().ok()?;
+    let tag = Tag::from_slice(&bytes[PACKET_SIZE + 64..]);
+    let wrap_key = derive_pair_wrap_key(shared_secret, pin);
+    let nonce = [0u8; 12];
+    let cipher = ChaCha20Poly1305::new((&wrap_key).into());
+    cipher
+        .decrypt_in_place_detached(Nonce::from_slice(&nonce), server_pk, &mut buf, tag)
+        .ok()?;
+    Some(buf)
+}
+
+/// Encodes a [`PacketKind::Announce`] datagram (`16B` header + `8B` `server_id` + up to
 /// [`MAX_ANNOUNCE_NAME_LEN`] UTF-8 bytes of `server_name`).
 #[must_use]
-pub fn encode_announce(active_slots: u16, port: u16, server_name: &str) -> Vec<u8> {
+pub fn encode_announce(
+    active_slots: u16,
+    port: u16,
+    server_id: [u8; SERVER_ID_LEN],
+    server_name: &str,
+) -> Vec<u8> {
     let header = Packet::announce(active_slots, port).to_bytes();
     let name_bytes = truncate_utf8(server_name, MAX_ANNOUNCE_NAME_LEN).as_bytes();
-    let mut out = Vec::with_capacity(PACKET_SIZE + name_bytes.len());
+    let mut out = Vec::with_capacity(PACKET_SIZE + SERVER_ID_LEN + name_bytes.len());
     out.extend_from_slice(&header);
+    out.extend_from_slice(&server_id);
     out.extend_from_slice(name_bytes);
     out
 }
 
-/// Decodes a [`PacketKind::Announce`] datagram into `(active_slots, port, server_name)`.
+/// Decodes a [`PacketKind::Announce`] datagram into `(active_slots, port, server_id, server_name)`.
 #[must_use]
-pub fn decode_announce(bytes: &[u8]) -> Option<(u16, u16, &str)> {
-    if bytes.len() < PACKET_SIZE || bytes.len() > MAX_ANNOUNCE_SIZE {
+pub fn decode_announce(bytes: &[u8]) -> Option<(u16, u16, [u8; SERVER_ID_LEN], &str)> {
+    if bytes.len() < PACKET_SIZE + SERVER_ID_LEN || bytes.len() > MAX_ANNOUNCE_SIZE {
         return None;
     }
     let packet = Packet::from_bytes(&bytes[..PACKET_SIZE])?;
@@ -383,8 +603,11 @@ pub fn decode_announce(bytes: &[u8]) -> Option<(u16, u16, &str)> {
         return None;
     }
     let port = u16::try_from(packet.value).ok()?;
-    let name = core::str::from_utf8(&bytes[PACKET_SIZE..]).ok()?;
-    Some((packet.player_id, port, name))
+    let server_id: [u8; SERVER_ID_LEN] = bytes[PACKET_SIZE..PACKET_SIZE + SERVER_ID_LEN]
+        .try_into()
+        .ok()?;
+    let name = core::str::from_utf8(&bytes[PACKET_SIZE + SERVER_ID_LEN..]).ok()?;
+    Some((packet.player_id, port, server_id, name))
 }
 
 #[cfg(test)]
@@ -490,16 +713,70 @@ mod tests {
 
     #[test]
     fn announce_round_trips_and_truncates_utf8() {
-        let bytes = encode_announce(2, 54321, "living-room-pc");
-        assert_eq!(bytes.len(), PACKET_SIZE + "living-room-pc".len());
-        assert_eq!(decode_announce(&bytes), Some((2, 54321, "living-room-pc")));
+        let server_id = [1, 2, 3, 4, 5, 6, 7, 8];
+        let bytes = encode_announce(2, 54321, server_id, "living-room-pc");
+        assert_eq!(
+            bytes.len(),
+            PACKET_SIZE + SERVER_ID_LEN + "living-room-pc".len()
+        );
+        assert_eq!(
+            decode_announce(&bytes),
+            Some((2, 54321, server_id, "living-room-pc"))
+        );
 
         let long_name = "🦀".repeat(20); // 80 UTF-8 bytes -> max 12 emojis (48 bytes)
-        let truncated = encode_announce(1, 50000, &long_name);
+        let truncated = encode_announce(1, 50000, server_id, &long_name);
         assert_eq!(truncated.len(), MAX_ANNOUNCE_SIZE);
-        let (slots, port, decoded_name) = decode_announce(&truncated).expect("valid announce");
+        let (slots, port, decoded_id, decoded_name) =
+            decode_announce(&truncated).expect("valid announce");
         assert_eq!(slots, 1);
         assert_eq!(port, 50000);
+        assert_eq!(decoded_id, server_id);
         assert_eq!(decoded_name.chars().count(), 12);
+    }
+
+    #[test]
+    fn aead_seal_and_open_round_trip_and_reject_tamper() {
+        let key = [0x42u8; 32];
+        let pkt = Packet::input(0, 3, codes::EV_KEY, codes::BTN_SOUTH, 1);
+        let mut sealed = seal_packet(&key, DIR_C2S, 1, pkt);
+        assert_eq!(open_packet(&key, DIR_C2S, &sealed), Some((1, pkt)));
+        assert_eq!(open_packet(&key, DIR_S2C, &sealed), None);
+
+        sealed[20] ^= 0xFF;
+        assert_eq!(open_packet(&key, DIR_C2S, &sealed), None);
+    }
+
+    #[test]
+    fn replay_window_handles_out_of_order_and_blocks_replays() {
+        let mut win = ReplayWindow::new();
+        assert!(!win.check_and_accept(0));
+        assert!(win.check_and_accept(5));
+        assert!(win.check_and_accept(3));
+        assert!(!win.check_and_accept(5));
+        assert!(!win.check_and_accept(3));
+        assert!(win.check_and_accept(70));
+        assert!(!win.check_and_accept(5));
+        assert!(win.check_and_accept(10));
+    }
+
+    #[test]
+    fn pair_req_and_resp_round_trip() {
+        let client_pk = [0x11u8; 32];
+        let req = encode_pair_req(&client_pk);
+        assert_eq!(decode_pair_req(&req), Some(client_pk));
+
+        let shared_secret = [0x22u8; 32];
+        let server_pk = [0x33u8; 32];
+        let server_key = [0x44u8; 32];
+        let resp = seal_pair_resp(&shared_secret, "123456", &server_pk, &server_key);
+        assert_eq!(
+            open_pair_resp_with_secret(&shared_secret, "123456", &resp),
+            Some(server_key)
+        );
+        assert_eq!(
+            open_pair_resp_with_secret(&shared_secret, "654321", &resp),
+            None
+        );
     }
 }

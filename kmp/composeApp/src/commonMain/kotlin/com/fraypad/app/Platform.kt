@@ -37,8 +37,25 @@ interface PlatformServices {
     fun setLifecycleCallbacks(onPause: (() -> Unit)?, onResume: (() -> Unit)?)
     fun exportJsonFile(suggestedName: String, content: String, onDone: (Boolean) -> Unit)
     fun importJsonFile(onResult: (String?) -> Unit)
+    val supportsQrScan: Boolean get() = false
+    fun scanPairingQr(onResult: (String?) -> Unit) = onResult(null)
+    fun setLandscapeMode(landscape: Boolean) = Unit
 }
 
 expect fun createPlatformServices(): PlatformServices
 
 expect fun Modifier.padSystemGestureExclusion(): Modifier
+
+expect fun sha256(data: ByteArray): ByteArray
+
+expect fun randomBytes(len: Int): ByteArray
+
+expect fun x25519(scalar: ByteArray, uCoord: ByteArray): ByteArray
+
+expect fun aeadSeal(key: ByteArray, nonce: ByteArray, aad: ByteArray, plaintext: ByteArray): Pair<ByteArray, ByteArray>
+
+expect fun aeadOpen(key: ByteArray, nonce: ByteArray, aad: ByteArray, ct: ByteArray, tag: ByteArray): ByteArray?
+
+expect fun base64UrlEncode(bytes: ByteArray): String
+
+expect fun base64UrlDecode(str: String): ByteArray?

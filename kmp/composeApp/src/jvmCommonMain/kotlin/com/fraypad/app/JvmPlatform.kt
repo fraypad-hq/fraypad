@@ -1,11 +1,19 @@
 package com.fraypad.app
 
+import org.bouncycastle.crypto.InvalidCipherTextException
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305
+import org.bouncycastle.crypto.params.AEADParameters
+import org.bouncycastle.crypto.params.KeyParameter
+import org.bouncycastle.math.ec.rfc7748.X25519
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import kotlin.concurrent.thread
 
 internal class JvmUdpSocket : UdpSocketHandle {
@@ -30,7 +38,7 @@ internal class JvmUdpSocket : UdpSocketHandle {
 
     override fun receiveFrom(timeoutMs: Int): ReceivedDatagram? {
         socket.soTimeout = timeoutMs
-        val buf = ByteArray(64)
+        val buf = ByteArray(256)
         val pkt = DatagramPacket(buf, buf.size)
         return try {
             socket.receive(pkt)
@@ -88,3 +96,60 @@ internal fun jvmSpawnDaemon(name: String, block: () -> Unit) {
 internal fun jvmSleepMs(ms: Long) {
     Thread.sleep(ms)
 }
+
+private val SECURE_RANDOM = SecureRandom()
+
+internal fun jvmSha256(data: ByteArray): ByteArray =
+    MessageDigest.getInstance("SHA-256").digest(data)
+
+internal fun jvmRandomBytes(len: Int): ByteArray =
+    ByteArray(len).also { SECURE_RANDOM.nextBytes(it) }
+
+internal fun jvmAeadSeal(
+    key: ByteArray,
+    nonce: ByteArray,
+    aad: ByteArray,
+    plaintext: ByteArray,
+): Pair<ByteArray, ByteArray> {
+    val cipher = ChaCha20Poly1305()
+    cipher.init(true, AEADParameters(KeyParameter(key), 128, nonce, aad))
+    val out = ByteArray(cipher.getOutputSize(plaintext.size))
+    val len = cipher.processBytes(plaintext, 0, plaintext.size, out, 0)
+    val total = len + cipher.doFinal(out, len)
+    val ctLen = total - 16
+    return out.copyOfRange(0, ctLen) to out.copyOfRange(ctLen, total)
+}
+
+internal fun jvmAeadOpen(
+    key: ByteArray,
+    nonce: ByteArray,
+    aad: ByteArray,
+    ct: ByteArray,
+    tag: ByteArray,
+): ByteArray? {
+    val combined = ByteArray(ct.size + tag.size)
+    ct.copyInto(combined, 0)
+    tag.copyInto(combined, ct.size)
+    val cipher = ChaCha20Poly1305()
+    cipher.init(false, AEADParameters(KeyParameter(key), 128, nonce, aad))
+    val out = ByteArray(cipher.getOutputSize(combined.size))
+    return try {
+        val len = cipher.processBytes(combined, 0, combined.size, out, 0)
+        val total = len + cipher.doFinal(out, len)
+        out.copyOfRange(0, total)
+    } catch (_: InvalidCipherTextException) {
+        null
+    }
+}
+
+internal fun jvmX25519(scalar: ByteArray, uCoord: ByteArray): ByteArray {
+    val out = ByteArray(32)
+    X25519.scalarMult(scalar, 0, uCoord, 0, out, 0)
+    return out
+}
+
+internal fun jvmBase64UrlEncode(bytes: ByteArray): String =
+    Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+
+internal fun jvmBase64UrlDecode(str: String): ByteArray? =
+    runCatching { Base64.getUrlDecoder().decode(str.trim()) }.getOrNull()

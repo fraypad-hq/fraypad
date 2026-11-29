@@ -182,6 +182,16 @@ class AndroidPlatformServices(private val context: Context) : PlatformServices {
     override fun importJsonFile(onResult: (String?) -> Unit) {
         AndroidContextHolder.launchImport(onResult)
     }
+
+    override val supportsQrScan: Boolean = true
+
+    override fun scanPairingQr(onResult: (String?) -> Unit) {
+        AndroidContextHolder.launchQrScan(onResult)
+    }
+
+    override fun setLandscapeMode(landscape: Boolean) {
+        AndroidContextHolder.setLandscapeMode(landscape)
+    }
 }
 
 internal object AndroidContextHolder {
@@ -190,9 +200,21 @@ internal object AndroidContextHolder {
     var onResume: (() -> Unit)? = null
     var launchExport: (String, String, (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(false) }
     var launchImport: ((String?) -> Unit) -> Unit = { cb -> cb(null) }
+    var launchQrScan: ((String?) -> Unit) -> Unit = { cb -> cb(null) }
+    var setLandscapeMode: (Boolean) -> Unit = {}
 }
 
 actual fun createPlatformServices(): PlatformServices =
     AndroidPlatformServices(AndroidContextHolder.appContext)
 
 actual fun Modifier.padSystemGestureExclusion(): Modifier = this.systemGestureExclusion()
+
+actual fun sha256(data: ByteArray): ByteArray = jvmSha256(data)
+actual fun randomBytes(len: Int): ByteArray = jvmRandomBytes(len)
+actual fun x25519(scalar: ByteArray, uCoord: ByteArray): ByteArray = jvmX25519(scalar, uCoord)
+actual fun aeadSeal(key: ByteArray, nonce: ByteArray, aad: ByteArray, plaintext: ByteArray): Pair<ByteArray, ByteArray> =
+    jvmAeadSeal(key, nonce, aad, plaintext)
+actual fun aeadOpen(key: ByteArray, nonce: ByteArray, aad: ByteArray, ct: ByteArray, tag: ByteArray): ByteArray? =
+    jvmAeadOpen(key, nonce, aad, ct, tag)
+actual fun base64UrlEncode(bytes: ByteArray): String = jvmBase64UrlEncode(bytes)
+actual fun base64UrlDecode(str: String): ByteArray? = jvmBase64UrlDecode(str)

@@ -8,7 +8,7 @@
 //! ```
 //! use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 //! use std::time::Instant;
-//! use fraypad_protocol::{Packet, PacketKind};
+//! use fraypad_protocol::{DIR_C2S, Packet, PacketKind, seal_packet};
 //! use fraypad_server_core::{Backend, Config, InputEvent, Rumble, ServerCore, Target};
 //!
 //! struct NoopBackend;
@@ -20,19 +20,25 @@
 //!     fn poll_rumble(&mut self, _slot: usize) -> Vec<Rumble> { Vec::new() }
 //! }
 //!
-//! let mut core = ServerCore::new(NoopBackend, Config::default());
+//! let config = Config::default();
+//! let mut core = ServerCore::new(NoopBackend, config);
 //! let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
-//! let replies = core.handle_datagram(&Packet::new(PacketKind::Hello).to_bytes(), addr, Instant::now());
+//! let hello = seal_packet(&config.server_key, DIR_C2S, 1, Packet::new(PacketKind::Hello));
+//! let replies = core.handle_datagram(&hello, addr, Instant::now());
 //! assert_eq!(replies[0].packet.kind(), Some(PacketKind::Welcome));
 //! ```
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+use chacha20poly1305::aead::OsRng;
 use fraypad_protocol::{
-    MAX_ANNOUNCE_NAME_LEN, MAX_ANNOUNCE_SIZE, PACKET_SIZE, Packet, PacketKind, RejectReason, codes,
-    truncate_utf8, welcome_caps,
+    DIR_C2S, DIR_S2C, ENCRYPTED_PACKET_SIZE, MAX_ANNOUNCE_NAME_LEN, PAIR_RESP_SIZE, Packet,
+    PacketKind, RejectReason, ReplayWindow, SERVER_ID_LEN, codes, decode_pair_req, encode_announce,
+    open_packet, seal_packet, seal_pair_resp, server_fingerprint, truncate_utf8, welcome_caps,
 };
+use x25519_dalek::{EphemeralSecret, PublicKey};
 
 /// Maximum number of concurrent gamepad slots supported by the protocol.
 pub const MAX_PLAYERS: usize = 4;
@@ -89,7 +95,7 @@ pub trait Backend {
     fn poll_rumble(&mut self, slot: usize) -> Vec<Rumble>;
 }
 
-/// Timing and network configuration for [`ServerCore`].
+/// Timing, network, and security configuration for [`ServerCore`].
 #[derive(Debug, Copy, Clone)]
 pub struct Config {
     /// Duration of inactivity before a client session is evicted.
@@ -100,6 +106,10 @@ pub struct Config {
     pub listen_port: u16,
     /// Whether virtual keyboard and mouse input is enabled.
     pub kbm_enabled: bool,
+    /// Whether LAN `Discover`/`Announce` replies are enabled.
+    pub discover_enabled: bool,
+    /// 32-byte symmetric key used for `ChaCha20-Poly1305` packet authentication/encryption.
+    pub server_key: [u8; 32],
 }
 
 impl Default for Config {
@@ -109,6 +119,8 @@ impl Default for Config {
             housekeep_interval: Duration::from_millis(250),
             listen_port: 54321,
             kbm_enabled: true,
+            discover_enabled: true,
+            server_key: [0u8; 32],
         }
     }
 }
@@ -117,6 +129,7 @@ impl Default for Config {
 struct Session {
     last_seen: Instant,
     last_seq: [u16; 2],
+    replay: ReplayWindow,
 }
 
 struct SessionTable {
@@ -136,11 +149,14 @@ impl SessionTable {
         self.addrs.iter().position(|a| *a == Some(addr))
     }
 
-    fn assign(&mut self, addr: SocketAddr, now: Instant) -> Option<usize> {
+    fn assign(&mut self, addr: SocketAddr, now: Instant, hello_seq: u64) -> Option<usize> {
+        let mut replay = ReplayWindow::new();
+        let _ = replay.check_and_accept(hello_seq);
         if let Some(slot) = self.slot_of(addr) {
             if let Some(session) = self.slots[slot].as_mut() {
                 session.last_seq = [0; 2];
                 session.last_seen = now;
+                session.replay = replay;
             }
             return Some(slot);
         }
@@ -148,9 +164,16 @@ impl SessionTable {
         self.slots[slot] = Some(Session {
             last_seen: now,
             last_seq: [0; 2],
+            replay,
         });
         self.addrs[slot] = Some(addr);
         Some(slot)
+    }
+
+    fn check_replay(&mut self, slot: usize, seq: u64) -> bool {
+        self.slots[slot]
+            .as_mut()
+            .is_some_and(|session| session.replay.check_and_accept(seq))
     }
 
     fn touch(&mut self, addr: SocketAddr, now: Instant) -> bool {
@@ -214,28 +237,41 @@ impl SessionTable {
 pub struct Reply {
     /// Destination client socket address.
     pub to: SocketAddr,
-    /// Packet to serialize and send.
+    /// Unencrypted header/payload packet (for inspection/testing).
     pub packet: Packet,
-    extra_len: u8,
-    extra: [u8; MAX_ANNOUNCE_NAME_LEN],
+    data: [u8; PAIR_RESP_SIZE],
+    len: u8,
 }
 
 impl Reply {
-    const fn new(to: SocketAddr, packet: Packet) -> Self {
+    fn encrypted(to: SocketAddr, key: &[u8; 32], seq: u64, packet: Packet) -> Self {
+        let sealed = seal_packet(key, DIR_S2C, seq, packet);
+        let mut data = [0u8; PAIR_RESP_SIZE];
+        data[..ENCRYPTED_PACKET_SIZE].copy_from_slice(&sealed);
         Self {
             to,
             packet,
-            extra_len: 0,
-            extra: [0; MAX_ANNOUNCE_NAME_LEN],
+            data,
+            len: u8::try_from(ENCRYPTED_PACKET_SIZE).unwrap_or(0),
         }
     }
 
-    /// Serializes this reply into `buf` and returns the populated slice.
-    pub fn write_bytes<'a>(&self, buf: &'a mut [u8; MAX_ANNOUNCE_SIZE]) -> &'a [u8] {
-        buf[..PACKET_SIZE].copy_from_slice(&self.packet.to_bytes());
-        let extra_len = usize::from(self.extra_len).min(MAX_ANNOUNCE_NAME_LEN);
-        buf[PACKET_SIZE..PACKET_SIZE + extra_len].copy_from_slice(&self.extra[..extra_len]);
-        &buf[..PACKET_SIZE + extra_len]
+    fn raw(to: SocketAddr, packet: Packet, bytes: &[u8]) -> Self {
+        let mut data = [0u8; PAIR_RESP_SIZE];
+        let copy_len = bytes.len().min(PAIR_RESP_SIZE);
+        data[..copy_len].copy_from_slice(&bytes[..copy_len]);
+        Self {
+            to,
+            packet,
+            data,
+            len: u8::try_from(copy_len).unwrap_or(0),
+        }
+    }
+
+    /// Returns the serialized wire bytes for this reply.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.data[..usize::from(self.len)]
     }
 }
 
@@ -244,21 +280,55 @@ pub struct ServerCore<B: Backend> {
     backend: B,
     sessions: SessionTable,
     config: Config,
+    server_id: [u8; SERVER_ID_LEN],
     server_name: [u8; MAX_ANNOUNCE_NAME_LEN],
     server_name_len: u8,
+    pairing_pin: Option<String>,
+    pair_attempts: VecDeque<Instant>,
+    recent_hellos: VecDeque<(u64, Instant)>,
+    tx_seq: u64,
 }
 
 impl<B: Backend> ServerCore<B> {
     /// Creates a new [`ServerCore`] wrapping `backend` with the given `config`.
     #[must_use]
-    pub const fn new(backend: B, config: Config) -> Self {
+    pub fn new(backend: B, config: Config) -> Self {
+        let server_id = server_fingerprint(&config.server_key);
         Self {
             backend,
             sessions: SessionTable::new(),
             config,
+            server_id,
             server_name: [0; MAX_ANNOUNCE_NAME_LEN],
             server_name_len: 0,
+            pairing_pin: None,
+            pair_attempts: VecDeque::new(),
+            recent_hellos: VecDeque::new(),
+            tx_seq: 1,
         }
+    }
+
+    /// Sets the 6-digit PIN accepted for `PairReq` key-exchange requests.
+    pub fn set_pairing_pin(&mut self, pin: Option<String>) {
+        self.pairing_pin = pin;
+    }
+
+    /// Builder-style variant of [`Self::set_pairing_pin`].
+    #[must_use]
+    pub fn with_pairing_pin(mut self, pin: impl Into<String>) -> Self {
+        self.set_pairing_pin(Some(pin.into()));
+        self
+    }
+
+    fn next_tx_seq(&mut self) -> u64 {
+        let seq = self.tx_seq;
+        self.tx_seq = self.tx_seq.wrapping_add(1).max(1);
+        seq
+    }
+
+    fn reply_encrypted(&mut self, to: SocketAddr, packet: Packet) -> Reply {
+        let seq = self.next_tx_seq();
+        Reply::encrypted(to, &self.config.server_key, seq, packet)
     }
 
     /// Sets the human-readable server name advertised in discovery replies
@@ -301,33 +371,89 @@ impl<B: Backend> ServerCore<B> {
 
     /// Processes a raw UDP datagram from `from` at timestamp `now` and returns replies.
     pub fn handle_datagram(&mut self, bytes: &[u8], from: SocketAddr, now: Instant) -> Vec<Reply> {
-        let Some(packet) = Packet::from_bytes(bytes) else {
+        if let Some(packet) = Packet::from_bytes(bytes) {
+            return match packet.kind() {
+                Some(PacketKind::Discover) if self.config.discover_enabled => {
+                    self.on_discover(from)
+                }
+                _ => Vec::new(),
+            };
+        }
+
+        if let Some(client_pk) = decode_pair_req(bytes) {
+            return self.on_pair_req(client_pk, from, now);
+        }
+
+        let Some((seq, packet)) = open_packet(&self.config.server_key, DIR_C2S, bytes) else {
             return Vec::new();
         };
 
         match packet.kind() {
-            Some(PacketKind::Hello) => self.on_hello(from, now),
-            Some(PacketKind::Bye) => self.on_bye(from),
-            Some(PacketKind::Heartbeat) => self.on_heartbeat(packet, from, now),
-            Some(PacketKind::Input) => self.on_input(packet, from, now),
-            Some(PacketKind::Discover) => self.on_discover(from),
+            Some(PacketKind::Hello) => self.on_hello(seq, from, now),
+            Some(PacketKind::Bye) => self.on_bye(seq, from),
+            Some(PacketKind::Heartbeat) => self.on_heartbeat(seq, packet, from, now),
+            Some(PacketKind::Input) => self.on_input(seq, packet, from, now),
             _ => Vec::new(),
         }
     }
 
     fn on_discover(&self, from: SocketAddr) -> Vec<Reply> {
-        let mut reply = Reply::new(
-            from,
-            Packet::announce(self.sessions.active_count(), self.config.listen_port),
+        let name_len = usize::from(self.server_name_len).min(MAX_ANNOUNCE_NAME_LEN);
+        let name = core::str::from_utf8(&self.server_name[..name_len]).unwrap_or("");
+        let encoded = encode_announce(
+            self.sessions.active_count(),
+            self.config.listen_port,
+            self.server_id,
+            name,
         );
-        reply.extra_len = self.server_name_len;
-        let len = usize::from(self.server_name_len).min(MAX_ANNOUNCE_NAME_LEN);
-        reply.extra[..len].copy_from_slice(&self.server_name[..len]);
-        vec![reply]
+        let header = Packet::announce(self.sessions.active_count(), self.config.listen_port);
+        vec![Reply::raw(from, header, &encoded)]
     }
 
-    fn on_hello(&mut self, from: SocketAddr, now: Instant) -> Vec<Reply> {
-        if let Some(slot) = self.sessions.assign(from, now) {
+    fn on_pair_req(&mut self, client_pk: [u8; 32], from: SocketAddr, now: Instant) -> Vec<Reply> {
+        let Some(pin) = self.pairing_pin.as_deref() else {
+            return Vec::new();
+        };
+        let window = Duration::from_secs(60);
+        while self
+            .pair_attempts
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > window)
+        {
+            self.pair_attempts.pop_front();
+        }
+        if self.pair_attempts.len() >= 5 {
+            return Vec::new();
+        }
+        self.pair_attempts.push_back(now);
+
+        let server_secret = EphemeralSecret::random_from_rng(OsRng);
+        let server_pk = PublicKey::from(&server_secret);
+        let shared = server_secret.diffie_hellman(&PublicKey::from(client_pk));
+        let resp = seal_pair_resp(
+            shared.as_bytes(),
+            pin,
+            server_pk.as_bytes(),
+            &self.config.server_key,
+        );
+        vec![Reply::raw(from, Packet::new(PacketKind::PairResp), &resp)]
+    }
+
+    fn on_hello(&mut self, seq: u64, from: SocketAddr, now: Instant) -> Vec<Reply> {
+        let ttl = self.config.client_timeout;
+        while self
+            .recent_hellos
+            .front()
+            .is_some_and(|(_, t)| now.saturating_duration_since(*t) > ttl)
+        {
+            self.recent_hellos.pop_front();
+        }
+        if self.recent_hellos.iter().any(|(s, _)| *s == seq) {
+            return Vec::new();
+        }
+        self.recent_hellos.push_back((seq, now));
+
+        if let Some(slot) = self.sessions.assign(from, now, seq) {
             self.backend.create_pad(slot);
             let player_id = u16::try_from(slot).unwrap_or(u16::MAX);
             let welcome = Packet {
@@ -339,17 +465,26 @@ impl<B: Backend> ServerCore<B> {
                 player_id,
                 ..Packet::new(PacketKind::Resync)
             };
-            vec![Reply::new(from, welcome), Reply::new(from, resync)]
+            vec![
+                self.reply_encrypted(from, welcome),
+                self.reply_encrypted(from, resync),
+            ]
         } else {
             let reject = Packet {
                 value: RejectReason::ServerFull as i32,
                 ..Packet::new(PacketKind::Reject)
             };
-            vec![Reply::new(from, reject)]
+            vec![self.reply_encrypted(from, reject)]
         }
     }
 
-    fn on_bye(&mut self, from: SocketAddr) -> Vec<Reply> {
+    fn on_bye(&mut self, seq: u64, from: SocketAddr) -> Vec<Reply> {
+        let Some(slot) = self.sessions.slot_of(from) else {
+            return Vec::new();
+        };
+        if !self.sessions.check_replay(slot, seq) {
+            return Vec::new();
+        }
         if let Some(slot) = self.sessions.release(from) {
             self.backend.neutralize_pad(slot);
             if self.config.kbm_enabled {
@@ -360,21 +495,34 @@ impl<B: Backend> ServerCore<B> {
         Vec::new()
     }
 
-    fn on_heartbeat(&mut self, packet: Packet, from: SocketAddr, now: Instant) -> Vec<Reply> {
-        if !self.sessions.touch(from, now) {
+    fn on_heartbeat(
+        &mut self,
+        seq: u64,
+        packet: Packet,
+        from: SocketAddr,
+        now: Instant,
+    ) -> Vec<Reply> {
+        let Some(slot) = self.sessions.slot_of(from) else {
+            return Vec::new();
+        };
+        if !self.sessions.check_replay(slot, seq) {
             return Vec::new();
         }
+        self.sessions.touch(from, now);
         let pong = Packet {
             value: packet.value,
             ..Packet::new(PacketKind::Pong)
         };
-        vec![Reply::new(from, pong)]
+        vec![self.reply_encrypted(from, pong)]
     }
 
-    fn on_input(&mut self, packet: Packet, from: SocketAddr, now: Instant) -> Vec<Reply> {
+    fn on_input(&mut self, seq: u64, packet: Packet, from: SocketAddr, now: Instant) -> Vec<Reply> {
         let Some(slot) = self.sessions.slot_of(from) else {
             return Vec::new();
         };
+        if !self.sessions.check_replay(slot, seq) {
+            return Vec::new();
+        }
         self.sessions.touch(from, now);
 
         let kbm = codes::is_kbm(packet.event_type);
@@ -413,10 +561,8 @@ impl<B: Backend> ServerCore<B> {
             };
             for rumble in self.backend.poll_rumble(slot) {
                 let player_id = u16::try_from(slot).unwrap_or(u16::MAX);
-                replies.push(Reply::new(
-                    addr,
-                    Packet::rumble(player_id, rumble.strong, rumble.weak, rumble.duration_ms),
-                ));
+                let pkt = Packet::rumble(player_id, rumble.strong, rumble.weak, rumble.duration_ms);
+                replies.push(self.reply_encrypted(addr, pkt));
             }
         }
         replies
@@ -442,6 +588,14 @@ impl<B: Backend> ServerCore<B> {
 mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn seal_test(pkt: Packet) -> [u8; ENCRYPTED_PACKET_SIZE] {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        seal_packet(&Config::default().server_key, DIR_C2S, seq, pkt)
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     enum Call {
@@ -487,17 +641,12 @@ mod tests {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
     }
 
-    fn hello() -> [u8; fraypad_protocol::PACKET_SIZE] {
-        Packet::new(PacketKind::Hello).to_bytes()
+    fn hello() -> [u8; ENCRYPTED_PACKET_SIZE] {
+        seal_test(Packet::new(PacketKind::Hello))
     }
 
-    fn input(
-        seq: u16,
-        event_type: u16,
-        code: u16,
-        value: i32,
-    ) -> [u8; fraypad_protocol::PACKET_SIZE] {
-        Packet::input(0, seq, event_type, code, value).to_bytes()
+    fn input(seq: u16, event_type: u16, code: u16, value: i32) -> [u8; ENCRYPTED_PACKET_SIZE] {
+        seal_test(Packet::input(0, seq, event_type, code, value))
     }
 
     fn start() -> (ServerCore<MockBackend>, Instant) {
@@ -578,7 +727,7 @@ mod tests {
         connect(&mut core, addr(2), now);
         core.backend.calls.clear();
         let spoof = Packet::input(0, 1, codes::EV_KEY, codes::BTN_SOUTH, 1);
-        core.handle_datagram(&spoof.to_bytes(), addr(2), now);
+        core.handle_datagram(&seal_test(spoof), addr(2), now);
         assert_eq!(
             core.backend.calls,
             vec![Call::Emit(
@@ -631,7 +780,7 @@ mod tests {
         connect(&mut core, addr(1), now);
         let mut hb = Packet::new(PacketKind::Heartbeat);
         hb.value = 12345;
-        let replies = core.handle_datagram(&hb.to_bytes(), addr(1), now);
+        let replies = core.handle_datagram(&seal_test(hb), addr(1), now);
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].packet.kind(), Some(PacketKind::Pong));
         assert_eq!(replies[0].packet.value, 12345);
@@ -641,7 +790,7 @@ mod tests {
     fn heartbeat_from_unknown_addr_is_ignored() {
         let (mut core, now) = start();
         let hb = Packet::new(PacketKind::Heartbeat);
-        assert_eq!(core.handle_datagram(&hb.to_bytes(), addr(1), now), []);
+        assert_eq!(core.handle_datagram(&seal_test(hb), addr(1), now), []);
     }
 
     #[test]
@@ -661,7 +810,7 @@ mod tests {
         connect(&mut core, addr(1), now);
         core.backend.calls.clear();
         let bye = Packet::new(PacketKind::Bye);
-        core.handle_datagram(&bye.to_bytes(), addr(1), now);
+        core.handle_datagram(&seal_test(bye), addr(1), now);
         assert!(core.backend.calls.contains(&Call::NeutralizePad(0)));
         assert!(core.backend.calls.contains(&Call::DestroyPad(0)));
     }
@@ -687,7 +836,7 @@ mod tests {
         let step = Duration::from_millis(100);
         for i in 1..=60u32 {
             let t = now + step * i;
-            core.handle_datagram(&hb.to_bytes(), addr(1), t);
+            core.handle_datagram(&seal_test(hb), addr(1), t);
             core.backend.calls.clear();
             core.housekeep(t);
             assert!(
@@ -712,7 +861,7 @@ mod tests {
         connect(&mut core, addr(1), now);
         let mut p = Packet::new(PacketKind::Hello);
         p.version = fraypad_protocol::PROTOCOL_VERSION + 1;
-        assert_eq!(core.handle_datagram(&p.to_bytes(), addr(1), now), []);
+        assert_eq!(core.handle_datagram(&seal_test(p), addr(1), now), []);
     }
 
     #[test]
@@ -731,11 +880,14 @@ mod tests {
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].to, addr(99));
 
-        let mut buf = [0u8; MAX_ANNOUNCE_SIZE];
-        let raw = replies[0].write_bytes(&mut buf);
         assert_eq!(
-            fraypad_protocol::decode_announce(raw),
-            Some((1, 54321, "desk-linux"))
+            fraypad_protocol::decode_announce(replies[0].as_bytes()),
+            Some((
+                1,
+                54321,
+                server_fingerprint(&config.server_key),
+                "desk-linux"
+            ))
         );
     }
 
@@ -756,7 +908,7 @@ mod tests {
 
         core.backend.calls.clear();
         let kbm_pkt = Packet::input(0, 1, codes::EV_KEY | codes::ROUTE_KBM, codes::KEY_A, 1);
-        core.handle_datagram(&kbm_pkt.to_bytes(), addr(1), now);
+        core.handle_datagram(&seal_test(kbm_pkt), addr(1), now);
         assert_eq!(core.backend.calls, []);
     }
 
@@ -765,7 +917,55 @@ mod tests {
         let (mut core, now) = start();
         connect(&mut core, addr(1), now);
         core.backend.calls.clear();
-        core.handle_datagram(&Packet::new(PacketKind::Bye).to_bytes(), addr(1), now);
+        core.handle_datagram(&seal_test(Packet::new(PacketKind::Bye)), addr(1), now);
         assert!(core.backend.calls.contains(&Call::NeutralizeKbm));
+    }
+
+    #[test]
+    fn plaintext_and_replayed_packets_are_dropped() {
+        let (mut core, now) = start();
+        connect(&mut core, addr(1), now);
+        core.backend.calls.clear();
+
+        let plain = Packet::input(0, 1, codes::EV_KEY, codes::BTN_SOUTH, 1).to_bytes();
+        assert_eq!(core.handle_datagram(&plain, addr(1), now), []);
+        assert_eq!(core.backend.calls, []);
+
+        let sealed = input(1, codes::EV_KEY, codes::BTN_SOUTH, 1);
+        core.handle_datagram(&sealed, addr(1), now);
+        assert_eq!(core.backend.calls.len(), 1);
+        // Replay exact same datagram -> dropped
+        core.handle_datagram(&sealed, addr(1), now);
+        assert_eq!(core.backend.calls.len(), 1);
+    }
+
+    #[test]
+    fn discover_disabled_returns_no_reply() {
+        let config = Config {
+            discover_enabled: false,
+            ..Config::default()
+        };
+        let mut core = ServerCore::new(MockBackend::new(), config);
+        let replies = core.handle_datagram(
+            &Packet::new(PacketKind::Discover).to_bytes(),
+            addr(99),
+            Instant::now(),
+        );
+        assert_eq!(replies, []);
+    }
+
+    #[test]
+    fn pair_req_is_rate_limited() {
+        let mut core =
+            ServerCore::new(MockBackend::new(), Config::default()).with_pairing_pin("123456");
+        let now = Instant::now();
+        let req = fraypad_protocol::encode_pair_req(&[0x55u8; 32]);
+        for i in 0..5 {
+            let replies = core.handle_datagram(&req, addr(10 + i), now);
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].packet.kind(), Some(PacketKind::PairResp));
+        }
+        // 6th attempt within 60s is dropped
+        assert_eq!(core.handle_datagram(&req, addr(20), now), []);
     }
 }

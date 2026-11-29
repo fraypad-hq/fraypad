@@ -1,11 +1,21 @@
 package com.fraypad.app
 
+import android.Manifest
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -14,6 +24,20 @@ class MainActivity : ComponentActivity() {
     private var pendingExportContent: String? = null
     private var pendingExportCallback: ((Boolean) -> Unit)? = null
     private var pendingImportCallback: ((String?) -> Unit)? = null
+    private var pendingQrCallback: ((String?) -> Unit)? = null
+    private var showQrScanner by mutableStateOf(false)
+
+    private val cameraPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            showQrScanner = true
+        } else {
+            val cb = pendingQrCallback
+            pendingQrCallback = null
+            cb?.invoke(null)
+        }
+    }
 
     private val createDocLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -58,6 +82,25 @@ class MainActivity : ComponentActivity() {
             pendingImportCallback = cb
             openDocLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
         }
+        AndroidContextHolder.launchQrScan = { cb ->
+            pendingQrCallback = cb
+            val hasPerm = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) {
+                showQrScanner = true
+            } else {
+                cameraPermLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+        AndroidContextHolder.setLandscapeMode = { landscape ->
+            requestedOrientation = if (landscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+        }
 
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -71,7 +114,25 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            App()
+            Box(modifier = Modifier.fillMaxSize()) {
+                App()
+                if (showQrScanner) {
+                    QrScannerOverlay(
+                        onDecoded = { raw ->
+                            showQrScanner = false
+                            val cb = pendingQrCallback
+                            pendingQrCallback = null
+                            cb?.invoke(raw)
+                        },
+                        onCancel = {
+                            showQrScanner = false
+                            val cb = pendingQrCallback
+                            pendingQrCallback = null
+                            cb?.invoke(null)
+                        },
+                    )
+                }
+            }
         }
     }
 

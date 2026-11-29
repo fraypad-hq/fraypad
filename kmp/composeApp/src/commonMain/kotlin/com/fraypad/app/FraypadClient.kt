@@ -16,8 +16,10 @@ enum class ConnState {
 data class DiscoveredServer(
     val host: String,
     val port: Int,
+    val serverId: ByteArray,
     val name: String,
     val activeSlots: Int,
+    val isPinned: Boolean = false,
 ) {
     val address: String get() = "$host:$port"
 }
@@ -46,6 +48,17 @@ class FraypadClient(private val platform: PlatformServices) {
     var discoveredServers by mutableStateOf<List<DiscoveredServer>>(emptyList())
         private set
 
+    private var serverKey: ByteArray? = platform.loadSetting("server_key")
+        ?.let { Crypto.decodeBase64Url(it) }
+        ?.takeIf { it.size == 32 }
+
+    var isPaired by mutableStateOf(serverKey != null)
+        private set
+    var pairingBusy by mutableStateOf(false)
+        private set
+    var pairingError by mutableStateOf<String?>(null)
+        private set
+
     private var host: String = "127.0.0.1"
     private var port: Int = Protocol.DEFAULT_PORT
 
@@ -60,6 +73,8 @@ class FraypadClient(private val platform: PlatformServices) {
 
     private var seqGamepad: Int = 0
     private var seqKbm: Int = 0
+    private var c2sSeq: Long = 1L
+    private val s2cReplay = Crypto.ReplayWindow()
     private val stateCache = HashMap<Long, Int>()
     private val stateLock = Any()
 
@@ -130,11 +145,15 @@ class FraypadClient(private val platform: PlatformServices) {
                         }
                         val dgram = sock.receiveFrom(remaining.coerceAtMost(120)) ?: continue
                         val info = Protocol.parseAnnounce(dgram.data) ?: continue
+                        val pinnedId = serverKey?.let { Crypto.serverFingerprint(it) }
+                        val matchesPin = pinnedId != null && info.serverId.contentEquals(pinnedId)
                         val srv = DiscoveredServer(
                             host = dgram.senderHost,
                             port = info.port,
+                            serverId = info.serverId,
                             name = info.name,
                             activeSlots = info.activeSlots,
+                            isPinned = matchesPin,
                         )
                         if (found.put(srv.address, srv) == null) {
                             val partial = found.values.toList()
@@ -176,7 +195,115 @@ class FraypadClient(private val platform: PlatformServices) {
         }
     }
 
+    fun pinnedServerId(): ByteArray? = serverKey?.let { Crypto.serverFingerprint(it) }
+
+    fun unpair() {
+        disconnect(sendBye = true)
+        serverKey = null
+        platform.saveSetting("server_key", "")
+        Snapshot.withMutableSnapshot {
+            isPaired = false
+            pairingError = null
+        }
+    }
+
+    fun applyPairedKey(addr: String, key: ByteArray) {
+        if (key.size != 32) return
+        val copy = key.copyOf()
+        serverKey = copy
+        platform.saveSetting("server_key", Crypto.encodeBase64Url(copy))
+        setServer(addr)
+        Snapshot.withMutableSnapshot {
+            isPaired = true
+            pairingError = null
+        }
+    }
+
+    fun pairWithPin(addr: String, pin: String, onSuccess: () -> Unit) {
+        val cleanPin = pin.trim()
+        if (cleanPin.length != 6 || cleanPin.any { !it.isDigit() }) {
+            Snapshot.withMutableSnapshot {
+                pairingError = "Enter the 6-digit PIN shown by the server."
+            }
+            return
+        }
+        if (pairingBusy) return
+        setServer(addr)
+        val targetHost = host
+        val targetPort = port
+        Snapshot.withMutableSnapshot {
+            pairingBusy = true
+            pairingError = null
+        }
+
+        platform.spawnDaemon("fraypad-pair") {
+            var newKey: ByteArray? = null
+            var err: String? = null
+            val sock = try {
+                platform.openUdpSocket()
+            } catch (e: Exception) {
+                err = e.message ?: "Failed to open UDP socket"
+                null
+            }
+            if (sock != null) {
+                try {
+                    val clientPriv = randomBytes(32)
+                    val clientPk = x25519(clientPriv, Crypto.X25519_BASEPOINT)
+                    val req = Protocol.encodePairReq(clientPk)
+                    sock.send(targetHost, targetPort, req)
+                    val resp = sock.receive(1500)
+                    if (resp == null) {
+                        err = "No pairing reply from $targetHost:$targetPort"
+                    } else {
+                        newKey = Protocol.openPairResp(clientPriv, cleanPin, resp)
+                        if (newKey == null) {
+                            err = "Invalid PIN or rejected by server"
+                        }
+                    }
+                } catch (e: Exception) {
+                    err = e.message ?: "Pairing failed"
+                } finally {
+                    runCatching { sock.close() }
+                }
+            }
+
+            if (newKey != null) {
+                applyPairedKey("$targetHost:$targetPort", newKey)
+                Snapshot.withMutableSnapshot {
+                    pairingBusy = false
+                    pairingError = null
+                }
+                onSuccess()
+            } else {
+                Snapshot.withMutableSnapshot {
+                    pairingBusy = false
+                    pairingError = err ?: "Pairing failed"
+                }
+            }
+        }
+    }
+
+    private fun nextRandomStartSeq(): Long {
+        val r = randomBytes(6)
+        var v = 0L
+        for (i in 0 until 6) {
+            v = (v shl 8) or (r[i].toLong() and 0xFFL)
+        }
+        return (v and 0x0000_FFFF_FFFF_FFFFL) + 1L
+    }
+
     fun connect() {
+        val key = serverKey
+        if (key == null) {
+            Snapshot.withMutableSnapshot {
+                connState = ConnState.Disconnected
+                statusText = "Pair with server first (PIN or QR)."
+                statusIsError = true
+                openSettingsRequested = true
+            }
+            return
+        }
+
         val epoch = ++connectEpoch
         val prevHost = host
         val prevPort = port
@@ -185,10 +312,18 @@ class FraypadClient(private val platform: PlatformServices) {
             statusOverride = "Connecting to $host:$port...",
         )
 
+        synchronized(txLock) {
+            c2sSeq = nextRandomStartSeq()
+        }
+        s2cReplay.reset()
+
         platform.spawnDaemon("fraypad-connect") {
             if (prevSock != null) {
                 if (hadSlot) {
-                    runCatching { prevSock.send(prevHost, prevPort, Protocol.Packet(Protocol.Kind.Bye).toBytes()) }
+                    val byeBytes = synchronized(txLock) {
+                        Protocol.sealPacket(key, Protocol.DIR_C2S, c2sSeq++, Protocol.Packet(Protocol.Kind.Bye))
+                    }
+                    runCatching { prevSock.send(prevHost, prevPort, byeBytes) }
                 }
                 runCatching { prevSock.close() }
             }
@@ -245,9 +380,13 @@ class FraypadClient(private val platform: PlatformServices) {
             promptSettings = promptSettings,
         )
         if (sock != null) {
-            if (sendBye && hadSlot) {
+            val key = serverKey
+            if (sendBye && hadSlot && key != null) {
+                val byeBytes = synchronized(txLock) {
+                    Protocol.sealPacket(key, Protocol.DIR_C2S, c2sSeq++, Protocol.Packet(Protocol.Kind.Bye))
+                }
                 platform.spawnDaemon("fraypad-bye") {
-                    runCatching { sock.send(targetHost, targetPort, Protocol.Packet(Protocol.Kind.Bye).toBytes()) }
+                    runCatching { sock.send(targetHost, targetPort, byeBytes) }
                     runCatching { sock.close() }
                 }
             } else {
@@ -293,13 +432,15 @@ class FraypadClient(private val platform: PlatformServices) {
         return sock to hadSlot
     }
 
-    private fun enqueueSend(bytes: ByteArray) {
+    private fun enqueueSend(pkt: Protocol.Packet) {
         if (!running || socket == null) return
+        val key = serverKey ?: return
         synchronized(txLock) {
             if (txQueue.size > 256) {
                 txQueue.removeFirst()
             }
-            txQueue.addLast(bytes)
+            val sealed = Protocol.sealPacket(key, Protocol.DIR_C2S, c2sSeq++, pkt)
+            txQueue.addLast(sealed)
         }
         txSignal.signal()
     }
@@ -408,7 +549,7 @@ class FraypadClient(private val platform: PlatformServices) {
             out
         }
         for (pkt in packets) {
-            enqueueSend(pkt.toBytes())
+            enqueueSend(pkt)
         }
     }
 
@@ -431,7 +572,7 @@ class FraypadClient(private val platform: PlatformServices) {
             }
             Protocol.Packet.input(slot, seq, eventType, code, value)
         }
-        enqueueSend(packet.toBytes())
+        enqueueSend(packet)
     }
 
     private fun resyncState() {
@@ -453,7 +594,7 @@ class FraypadClient(private val platform: PlatformServices) {
             }
         }
         for (pkt in packets) {
-            enqueueSend(pkt.toBytes())
+            enqueueSend(pkt)
         }
     }
 
@@ -476,7 +617,10 @@ class FraypadClient(private val platform: PlatformServices) {
                 continue
             }
 
-            val pkt = Protocol.Packet.fromBytes(bytes) ?: continue
+            val key = serverKey ?: continue
+            val opened = Protocol.openPacket(key, Protocol.DIR_S2C, bytes) ?: continue
+            if (!s2cReplay.checkAndAccept(opened.seq)) continue
+            val pkt = opened.packet
             lastContactMs = nowMs
 
             when (pkt.kind) {
@@ -549,13 +693,13 @@ class FraypadClient(private val platform: PlatformServices) {
                         break
                     }
                     helloAttempts++
-                    enqueueSend(Protocol.Packet(Protocol.Kind.Hello).toBytes())
+                    enqueueSend(Protocol.Packet(Protocol.Kind.Hello))
                     platform.sleepMs(500)
                 }
                 ConnState.Connected -> {
                     val elapsed = (platform.currentTimeMs() - startTimeMs).toInt()
                     val hb = Protocol.Packet(Protocol.Kind.Heartbeat, value = elapsed)
-                    enqueueSend(hb.toBytes())
+                    enqueueSend(hb)
                     platform.sleepMs(500)
                 }
                 ConnState.Disconnected -> break

@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.4"
+version = "0.6.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/fraypad-hq/fraypad"
@@ -17,8 +17,12 @@ bytemuck = { version = "1.25", features = ["derive"] }
 anyhow = "1.0"
 evdev = "0.13"
 nix = { version = "0.29", features = ["fs", "poll", "signal"] }
-fraypad_protocol = { path = "crates/fraypad_protocol", version = "0.5.4" }
-fraypad_server_core = { path = "crates/fraypad_server_core", version = "0.5.4" }
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+qrcode = { version = "0.14", default-features = false }
+fraypad_protocol = { path = "crates/fraypad_protocol", version = "0.6.0" }
+fraypad_server_core = { path = "crates/fraypad_server_core", version = "0.6.0" }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -26,6 +30,7 @@ pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 cargo = { level = "deny", priority = -1 }
 missing_panics_doc = "allow"
+multiple_crate_versions = "allow"
 
 [workspace.lints.rust]
 missing_docs = "deny"

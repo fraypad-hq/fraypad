@@ -64,9 +64,13 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
     }
     var isKbm by remember { mutableStateOf(false) }
     var layoutEditing by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(savedServer == null) }
+    var showSettings by remember { mutableStateOf(false) }
     var showSlots by remember { mutableStateOf(false) }
     var resetToken by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(client.isPaired) {
+        platform.setLandscapeMode(client.isPaired)
+    }
 
     LaunchedEffect(client.openSettingsRequested) {
         if (client.openSettingsRequested) {
@@ -75,14 +79,14 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
         }
     }
 
-    LaunchedEffect(showSettings) {
-        if (showSettings && !client.hasScannedLan && !client.discoveryScanning) {
+    LaunchedEffect(showSettings, client.isPaired) {
+        if ((showSettings || !client.isPaired) && !client.hasScannedLan && !client.discoveryScanning) {
             client.scanLan()
         }
     }
 
     LaunchedEffect(Unit) {
-        if (savedServer == null) return@LaunchedEffect
+        if (savedServer == null || !client.isPaired) return@LaunchedEffect
         delay(1500)
         if (client.connState != ConnState.Connecting) return@LaunchedEffect
         client.scanLan()
@@ -90,8 +94,8 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
         if (client.connState != ConnState.Connecting) return@LaunchedEffect
         val savedName = platform.loadSetting("server_name")
         val servers = client.discoveredServers
-        val match = servers.firstOrNull { !savedName.isNullOrBlank() && it.name == savedName }
-            ?: servers.singleOrNull()
+        val match = servers.firstOrNull { it.isPinned && !savedName.isNullOrBlank() && it.name == savedName }
+            ?: servers.firstOrNull { it.isPinned }
         if (match != null && match.address != serverAddr) {
             serverAddr = match.address
             platform.saveSetting("server_addr", match.address)
@@ -136,7 +140,7 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                 }
             },
         )
-        if (savedServer != null) {
+        if (savedServer != null && client.isPaired) {
             client.setServer(serverAddr)
             client.connect()
         }
@@ -145,6 +149,52 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
             platform.setGyroListener(null)
             client.disconnect(sendBye = true)
         }
+    }
+
+    if (!client.isPaired) {
+        PairingScreen(
+            initialServer = serverAddr,
+            pairingBusy = client.pairingBusy,
+            pairingError = client.pairingError,
+            supportsQrScan = platform.supportsQrScan,
+            scanning = client.discoveryScanning,
+            hasScanned = client.hasScannedLan,
+            discoveryError = client.discoveryError,
+            discoveredServers = client.discoveredServers,
+            onScanLan = { client.scanLan() },
+            onServerChanged = { entered ->
+                val clean = entered.trim()
+                if (clean.isNotEmpty()) {
+                    serverAddr = clean
+                    platform.saveSetting("server_addr", clean)
+                }
+            },
+            onPairWithPin = { addr, pin ->
+                val clean = addr.trim()
+                if (clean.isNotEmpty()) {
+                    serverAddr = clean
+                    platform.saveSetting("server_addr", clean)
+                    client.discoveredServers.firstOrNull { it.address == clean }?.name
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { platform.saveSetting("server_name", it) }
+                    client.pairWithPin(clean, pin) {
+                        client.connect()
+                        showSettings = false
+                    }
+                }
+            },
+            onScanQr = {
+                platform.scanPairingQr { raw ->
+                    val qr = raw?.let { Crypto.parsePairingUri(it) } ?: return@scanPairingQr
+                    serverAddr = qr.address
+                    platform.saveSetting("server_addr", qr.address)
+                    client.applyPairedKey(qr.address, qr.key)
+                    client.connect()
+                    showSettings = false
+                }
+            },
+        )
+        return
     }
 
     Box(
@@ -296,6 +346,10 @@ fun App(platform: PlatformServices = remember { createPlatformServices() }) {
                     showSettings = false
                 },
                 onDisconnect = { client.disconnect(sendBye = true) },
+                onUnpair = {
+                    showSettings = false
+                    client.unpair()
+                },
                 onClose = { showSettings = false },
             )
         }

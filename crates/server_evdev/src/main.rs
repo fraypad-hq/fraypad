@@ -7,11 +7,13 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use chacha20poly1305::aead::{OsRng, rand_core::RngCore};
 use evdev::{EventSummary, FFEffectKind, InputEvent, UInputCode, uinput::VirtualDevice};
 use fraypad_protocol::codes;
 use fraypad_server_core::{
@@ -21,6 +23,7 @@ use nix::errno::Errno;
 use nix::fcntl::{F_SETFL, OFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{SigHandler, Signal, signal};
+use qrcode::{QrCode, render::unicode};
 
 const DEFAULT_BIND: &str = "0.0.0.0";
 const DEFAULT_PORT: u16 = 54321;
@@ -293,9 +296,88 @@ fn bind_udp_socket(bind_addr: &str, explicit_port: Option<u16>) -> Result<(UdpSo
     )
 }
 
+fn server_key_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("fraypad").join("server.key")
+}
+
+fn load_or_create_server_key(rekey: bool) -> Result<[u8; 32]> {
+    let path = server_key_path();
+    if !rekey
+        && let Ok(bytes) = std::fs::read(&path)
+        && let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice())
+    {
+        return Ok(key);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create config dir {}", parent.display()))?;
+    }
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    std::fs::write(&path, key)
+        .with_context(|| format!("Failed to write server key {}", path.display()))?;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    Ok(key)
+}
+
+fn encode_base64_url(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    for chunk in bytes.chunks(3) {
+        let b0 = usize::from(chunk[0]);
+        let b1 = usize::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = usize::from(*chunk.get(2).unwrap_or(&0));
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[b2 & 0x3f] as char);
+        }
+    }
+    out
+}
+
+fn generate_pin() -> String {
+    let n = OsRng.next_u32() % 1_000_000;
+    format!("{n:06}")
+}
+
+fn print_pairing_info(host_display: &str, port: u16, key: &[u8; 32], pin: &str) {
+    let uri = format!("fraypad://{host_display}:{port}/{}", encode_base64_url(key));
+    if let Ok(code) = QrCode::new(uri.as_bytes()) {
+        let rendered = code
+            .render::<unicode::Dense1x2>()
+            .dark_color(unicode::Dense1x2::Light)
+            .light_color(unicode::Dense1x2::Dark)
+            .quiet_zone(true)
+            .build();
+        println!("\nScan QR in Fraypad (or enter PIN below):\n{rendered}");
+    }
+    println!("Pairing PIN: {pin}\n");
+}
+
 impl FraypadServer {
-    fn new(bind_addr: &str, explicit_port: Option<u16>, kbm_enabled: bool) -> Result<Self> {
+    fn new(
+        bind_addr: &str,
+        explicit_port: Option<u16>,
+        kbm_enabled: bool,
+        discover_enabled: bool,
+        rekey: bool,
+    ) -> Result<Self> {
         let lock = acquire_instance_lock()?;
+        let server_key = load_or_create_server_key(rekey)?;
+        let pin = generate_pin();
         let (socket, port) = bind_udp_socket(bind_addr, explicit_port)?;
         socket
             .set_nonblocking(true)
@@ -313,19 +395,32 @@ impl FraypadServer {
             Config {
                 listen_port: port,
                 kbm_enabled,
+                discover_enabled,
+                server_key,
                 ..Config::default()
             },
         )
-        .with_server_name(&host);
+        .with_server_name(&host)
+        .with_pairing_pin(&pin);
 
-        if bind_addr == DEFAULT_BIND
+        let display_host = if bind_addr == DEFAULT_BIND
             && let Some(lan_ip) = detect_lan_ip()
         {
             println!("Server listening on {lan_ip}:{port} (bound to {bind_addr}:{port})");
-            println!("Scan LAN in the Fraypad app, or enter {lan_ip}:{port} manually.");
+            if discover_enabled {
+                println!("Scan LAN in the Fraypad app, or enter {lan_ip}:{port} manually.");
+            } else {
+                println!(
+                    "LAN discovery disabled (--no-discover); enter {lan_ip}:{port} or scan QR."
+                );
+            }
+            lan_ip.to_string()
         } else {
             println!("Server listening on {bind_addr}:{port}");
-        }
+            bind_addr.to_string()
+        };
+
+        print_pairing_info(&display_host, port, &server_key, &pin);
 
         Ok(Self {
             _lock: lock,
@@ -335,9 +430,8 @@ impl FraypadServer {
     }
 
     fn send_replies(&self, replies: &[Reply]) {
-        let mut buf = [0u8; fraypad_protocol::MAX_ANNOUNCE_SIZE];
         for reply in replies {
-            if let Err(e) = self.socket.send_to(reply.write_bytes(&mut buf), reply.to)
+            if let Err(e) = self.socket.send_to(reply.as_bytes(), reply.to)
                 && e.kind() != std::io::ErrorKind::WouldBlock
             {
                 eprintln!("UDP send error to {}: {e}", reply.to);
@@ -346,7 +440,7 @@ impl FraypadServer {
     }
 
     fn run(&mut self) -> Result<()> {
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; 128];
         let interval = self.core.housekeep_interval();
         let mut last_housekeep = Instant::now();
 
@@ -405,19 +499,23 @@ struct CliArgs {
     bind: String,
     port: Option<u16>,
     kbm_enabled: bool,
+    discover_enabled: bool,
+    rekey: bool,
 }
 
 fn parse_args() -> Result<Option<CliArgs>> {
     let mut bind = DEFAULT_BIND.to_string();
     let mut port = None;
     let mut kbm_enabled = true;
+    let mut discover_enabled = true;
+    let mut rekey = false;
     let mut args = std::env::args().skip(1);
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n\nOptions:\n  -b, --bind <ADDR>    IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>    UDP port to listen on [default: {DEFAULT_PORT}]\n      --no-kbm         Disable virtual keyboard and mouse (gamepad-only)\n      --gamepad-only   Alias for --no-kbm\n  -h, --help           Print help\n  -V, --version        Print version",
+                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n\nOptions:\n  -b, --bind <ADDR>    IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>    UDP port to listen on [default: {DEFAULT_PORT}]\n      --no-kbm         Disable virtual keyboard and mouse (gamepad-only)\n      --gamepad-only   Alias for --no-kbm\n      --no-discover    Disable LAN Discover/Announce broadcasts\n      --rekey          Regenerate the persistent server pairing key\n  -h, --help           Print help\n  -V, --version        Print version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(None);
@@ -439,6 +537,12 @@ fn parse_args() -> Result<Option<CliArgs>> {
             "--no-kbm" | "--gamepad-only" => {
                 kbm_enabled = false;
             }
+            "--no-discover" => {
+                discover_enabled = false;
+            }
+            "--rekey" => {
+                rekey = true;
+            }
             other => bail!("Unknown argument '{other}'. Pass --help for usage."),
         }
     }
@@ -447,6 +551,8 @@ fn parse_args() -> Result<Option<CliArgs>> {
         bind,
         port,
         kbm_enabled,
+        discover_enabled,
+        rekey,
     }))
 }
 
@@ -461,5 +567,12 @@ fn main() -> Result<()> {
         let _ = signal(Signal::SIGTERM, SigHandler::Handler(handle_shutdown));
     }
 
-    FraypadServer::new(&cli.bind, cli.port, cli.kbm_enabled)?.run()
+    FraypadServer::new(
+        &cli.bind,
+        cli.port,
+        cli.kbm_enabled,
+        cli.discover_enabled,
+        cli.rekey,
+    )?
+    .run()
 }

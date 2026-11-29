@@ -6,6 +6,12 @@ object Protocol {
     const val PACKET_SIZE: Int = 16
     const val DEFAULT_PORT: Int = 54321
     const val DISCOVERY_PORT_COUNT: Int = 5
+    const val SERVER_ID_LEN: Int = 8
+    const val DIR_C2S: Byte = 1
+    const val DIR_S2C: Byte = 2
+    const val ENCRYPTED_PACKET_SIZE: Int = 8 + PACKET_SIZE + 16
+    const val PAIR_REQ_SIZE: Int = PACKET_SIZE + 32
+    const val PAIR_RESP_SIZE: Int = PACKET_SIZE + 32 + 32 + 16
     const val CAP_FLAGS_PRESENT: Int = Int.MIN_VALUE
     const val CAP_KBM: Int = 1 shl 0
 
@@ -23,7 +29,9 @@ object Protocol {
         Rumble(7),
         Resync(8),
         Discover(9),
-        Announce(10);
+        Announce(10),
+        PairReq(11),
+        PairResp(12);
 
         companion object {
             fun fromByte(b: Byte): Kind? = entries.firstOrNull { it.id == b }
@@ -123,17 +131,90 @@ object Protocol {
         }
     }
 
-    data class AnnounceInfo(val activeSlots: Int, val port: Int, val name: String)
+    data class AnnounceInfo(
+        val activeSlots: Int,
+        val port: Int,
+        val serverId: ByteArray,
+        val name: String,
+    )
 
     fun parseAnnounce(bytes: ByteArray, length: Int = bytes.size): AnnounceInfo? {
-        if (length < PACKET_SIZE) return null
-        val pkt = Packet.fromBytes(bytes, length) ?: return null
+        if (length < PACKET_SIZE + SERVER_ID_LEN) return null
+        val pkt = Packet.fromBytes(bytes, PACKET_SIZE) ?: return null
         if (pkt.kind != Kind.Announce) return null
         val port = pkt.value
         if (port !in 1..65535) return null
-        val nameLen = (length - PACKET_SIZE).coerceIn(0, 48)
-        val name = if (nameLen > 0) bytes.decodeToString(PACKET_SIZE, PACKET_SIZE + nameLen) else ""
-        return AnnounceInfo(activeSlots = pkt.playerId, port = port, name = name)
+        val serverId = bytes.copyOfRange(PACKET_SIZE, PACKET_SIZE + SERVER_ID_LEN)
+        val nameStart = PACKET_SIZE + SERVER_ID_LEN
+        val nameLen = (length - nameStart).coerceIn(0, 48)
+        val name = if (nameLen > 0) bytes.decodeToString(nameStart, nameStart + nameLen) else ""
+        return AnnounceInfo(activeSlots = pkt.playerId, port = port, serverId = serverId, name = name)
+    }
+
+    private fun aeadNonce(dir: Byte, seq: Long): ByteArray {
+        val nonce = ByteArray(12)
+        nonce[0] = dir
+        putLe64(nonce, 4, seq)
+        return nonce
+    }
+
+    fun sealPacket(key: ByteArray, dir: Byte, seq: Long, packet: Packet): ByteArray {
+        val seqBytes = ByteArray(8)
+        putLe64(seqBytes, 0, seq)
+        val (ct, tag) = Crypto.aeadSeal(key, aeadNonce(dir, seq), seqBytes, packet.toBytes())
+        val out = ByteArray(ENCRYPTED_PACKET_SIZE)
+        seqBytes.copyInto(out, 0)
+        ct.copyInto(out, 8)
+        tag.copyInto(out, 8 + PACKET_SIZE)
+        return out
+    }
+
+    data class OpenedPacket(val seq: Long, val packet: Packet)
+
+    fun openPacket(key: ByteArray, dir: Byte, bytes: ByteArray, length: Int = bytes.size): OpenedPacket? {
+        if (length != ENCRYPTED_PACKET_SIZE) return null
+        val seqBytes = bytes.copyOfRange(0, 8)
+        val seq = getLe64(seqBytes, 0)
+        if (seq <= 0L) return null
+        val ct = bytes.copyOfRange(8, 8 + PACKET_SIZE)
+        val tag = bytes.copyOfRange(8 + PACKET_SIZE, ENCRYPTED_PACKET_SIZE)
+        val pt = Crypto.aeadOpen(key, aeadNonce(dir, seq), seqBytes, ct, tag) ?: return null
+        val pkt = Packet.fromBytes(pt, PACKET_SIZE) ?: return null
+        return OpenedPacket(seq, pkt)
+    }
+
+    fun encodePairReq(clientPk: ByteArray): ByteArray {
+        val out = ByteArray(PAIR_REQ_SIZE)
+        Packet(Kind.PairReq).toBytes().copyInto(out, 0)
+        clientPk.copyInto(out, PACKET_SIZE, 0, 32)
+        return out
+    }
+
+    fun openPairResp(clientPriv: ByteArray, pin: String, bytes: ByteArray, length: Int = bytes.size): ByteArray? {
+        if (length != PAIR_RESP_SIZE) return null
+        val header = Packet.fromBytes(bytes, PACKET_SIZE) ?: return null
+        if (header.kind != Kind.PairResp) return null
+        val serverPk = bytes.copyOfRange(PACKET_SIZE, PACKET_SIZE + 32)
+        val ct = bytes.copyOfRange(PACKET_SIZE + 32, PACKET_SIZE + 64)
+        val tag = bytes.copyOfRange(PACKET_SIZE + 64, PAIR_RESP_SIZE)
+        val shared = x25519(clientPriv, serverPk)
+        val wrapKey = Crypto.derivePairWrapKey(shared, pin)
+        val pt = Crypto.aeadOpen(wrapKey, ByteArray(12), serverPk, ct, tag) ?: return null
+        return if (pt.size == 32) pt else null
+    }
+
+    private fun putLe64(buf: ByteArray, offset: Int, v: Long) {
+        for (i in 0 until 8) {
+            buf[offset + i] = ((v ushr (i * 8)) and 0xFFL).toByte()
+        }
+    }
+
+    private fun getLe64(buf: ByteArray, offset: Int): Long {
+        var v = 0L
+        for (i in 0 until 8) {
+            v = v or ((buf[offset + i].toLong() and 0xFFL) shl (i * 8))
+        }
+        return v
     }
 
     private fun putU16(buf: ByteArray, offset: Int, v: Int) {

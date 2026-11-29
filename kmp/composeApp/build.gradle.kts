@@ -25,6 +25,9 @@ kotlin {
         val commonMain by getting
         val jvmCommonMain by creating {
             dependsOn(commonMain)
+            dependencies {
+                implementation(libs.bouncycastle.bcprov)
+            }
         }
         val androidMain by getting {
             dependsOn(jvmCommonMain)
@@ -45,6 +48,10 @@ kotlin {
 
         androidMain.dependencies {
             implementation(libs.androidx.activity.compose)
+            implementation(libs.androidx.camera.camera2)
+            implementation(libs.androidx.camera.lifecycle)
+            implementation(libs.androidx.camera.view)
+            implementation(libs.zxing.core)
         }
 
         desktopMain.dependencies {
@@ -61,8 +68,8 @@ android {
         applicationId = "com.fraypad.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 10
-        versionName = "0.5.4"
+        versionCode = 11
+        versionName = "0.6.0"
     }
 
     packaging {
