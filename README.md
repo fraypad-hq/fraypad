@@ -20,7 +20,7 @@ A lightweight Rust server on your PC receives authenticated, `ChaCha20-Poly1305`
 
 https://github.com/user-attachments/assets/be9c0295-51b5-4c5b-bdb4-984f0313ffc6
 
-<p align="center"><sub>Demo: pairing via QR code and playing with touch + gyro controls.</sub></p>
+<p align="center"><sub>Demo: playing Hollow Knight on Fraypad. The screen on the top right is a mirror of my phone.</sub></p>
 
 ## Quick start
 
