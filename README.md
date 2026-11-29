@@ -8,14 +8,16 @@ Turn your phone into a wireless Xbox 360 controller, trackpad, and keyboard for 
 
 A lightweight Rust server on your PC receives 16-byte UDP packets from the phone app and creates virtual `uinput` devices spoofed as Microsoft Xbox 360 controllers (plus a shared keyboard/mouse), so games pick them up with zero extra configuration.
 
-```
- ┌─────────────────────┐   UDP :54321   ┌──────────────────────────┐
- │  Phone (KMP app)    │ ─────────────► │  PC (fraypad server)     │
- │  kmp/composeApp     │ ◄───────────── │  crates/server_evdev     │
- └─────────────────────┘   handshake,   └────────────┬─────────────┘
-                        heartbeat, rumble            │ uinput
-                                                     ▼
-                                        4× virtual X360 pad + MouseBoard
+<p align="center">
+  <img src="assets/pad-view.png" alt="Fraypad gamepad view" width="49%" />
+  <img src="assets/keyboard-view.png" alt="Fraypad keyboard and trackpad view" width="49%" />
+</p>
+
+```mermaid
+flowchart LR
+    Phone["Phone (KMP app) — kmp/composeApp"] -->|"UDP :54321 (inputs, discover)"| Server["PC (fraypad server) — crates/server_evdev"]
+    Server -->|"handshake, pong, rumble, announce"| Phone
+    Server -->|"uinput"| Devices["4x virtual X360 pad + MouseBoard"]
 ```
 
 ## Quick start
@@ -50,7 +52,7 @@ Make sure your firewall allows inbound **UDP 54321** on your LAN. Each `Fraypad 
 Download `fraypad-android.apk` from [Releases](https://github.com/fraypad-hq/fraypad/releases), or build from source:
 
 ```sh
-./scripts/build-android.sh
+just apk
 adb install -r kmp/composeApp/build/outputs/apk/release/composeApp-release.apk
 ```
 
@@ -76,7 +78,7 @@ On first launch, the **Settings** overlay opens—enter your PC's LAN `IP:port` 
 | `crates/fraypad_server_core` | Backend-agnostic session table, sequence checks, and rumble routing. |
 | `crates/server_evdev` | Linux `fraypad` server binary (`poll()` + `uinput`). |
 | `kmp/` | Compose Multiplatform client (Android + Desktop). |
-| `scripts/` | Android and release build scripts. |
+| `justfile` | Build, test, screenshot, and release recipes (`just --list`). |
 
 ## Protocol
 
