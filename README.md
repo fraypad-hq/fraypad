@@ -27,11 +27,11 @@ A lightweight Rust server on your PC receives 16-byte UDP packets from the phone
 ### 1. Allow `uinput` access on Linux
 
 ```sh
-sudo bash -c 'cat > /etc/udev/rules.d/99-fraypad.rules <<EOF
-KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"
-EOF'
-sudo usermod -aG input "$USER"   # log out and back in once
+sudo cp packaging/udev/99-fraypad.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput
 ```
+
+*(The rule uses `TAG+="uaccess"` so only the active local desktop session gets `/dev/uinput` access; no `GROUP="input"` or relogin required.)*
 
 ### 2. Run the server
 
