@@ -2,11 +2,7 @@
 
 The wire format shared by the Fraypad client and server.
 
-Everything exchanged over UDP is a single fixed-size 16-byte [`Packet`],
-little-endian on the wire, carrying a `magic` + `version` header so a receiver
-can reject garbage and stale clients before reading any other field. A `kind`
-field selects which of the remaining fields are meaningful for that packet
-(Hello / Welcome / Reject / Bye / Input / Heartbeat / Pong / Rumble / Resync).
+Packets exchanged over UDP start with a fixed 16-byte [`Packet`], little-endian on the wire, carrying a `magic` + `version` header so a receiver can reject garbage and stale clients before reading any other field. A `kind` field selects which of the remaining fields apply (`Hello`, `Welcome`, `Reject`, `Bye`, `Input`, `Heartbeat`, `Pong`, `Rumble`, `Resync`, `Discover`, `Announce`). `Announce` may append up to 48 UTF-8 bytes of server name after the 16-byte header.
 
 Input events are encoded with Linux evdev codes. That is a transport detail
 only: each backend (Linux `uinput` today, a native driver elsewhere) maps these

@@ -20,7 +20,7 @@ A lightweight Rust server on your PC receives 16-byte UDP packets from the phone
 
 ```mermaid
 flowchart LR
-    Phone["Phone (KMP app) — kmp/composeApp"] -->|"UDP :54321 (inputs, discover)"| Server["PC (fraypad server) — crates/server_evdev"]
+    Phone["Phone (KMP app), kmp/composeApp"] -->|"UDP :54321 (inputs, discover)"| Server["PC (fraypad server), crates/server_evdev"]
     Server -->|"handshake, pong, rumble, announce"| Phone
     Server -->|"uinput"| Devices["4x virtual X360 pad + MouseBoard"]
 ```
@@ -47,10 +47,10 @@ fraypad --port 54321
 ```
 
 Options:
-- `-b, --bind <ADDR>` — bind address (default `0.0.0.0`)
-- `-p, --port <PORT>` — UDP port (default `54321`)
+- `-b, --bind <ADDR>`: bind address (default `0.0.0.0`)
+- `-p, --port <PORT>`: UDP port (default `54321`)
 
-Make sure your firewall allows inbound **UDP 54321** on your LAN. Each `Fraypad Gamepad (P1..P4)` appears when a client connects and is torn down when it disconnects.
+Make sure your firewall allows inbound `UDP 54321` on your LAN. Each `Fraypad Gamepad (P1..P4)` appears when a client connects and is torn down when it disconnects.
 
 ### 3. Run the phone (or desktop) app
 
@@ -67,13 +67,15 @@ To run the desktop client instead:
 cd kmp && ./gradlew :composeApp:run
 ```
 
-On first launch, the **Settings** overlay opens—enter your PC's LAN `IP:port` (e.g. `192.168.1.10:54321`) and tap **Save & Connect**.
+On first launch, the Settings overlay opens and scans the LAN for running servers. Pick a discovered server to connect, or turn on Manual IP Entry to type an `IP:port` directly.
 
 ## Controls & features
 
-- **Gamepad:** Analog sticks (tap for L3/R3), swipeable face buttons and D-pad, analog pull-down or digital **LT / RT** (toggleable in Settings), and force-feedback rumble.
-- **Layout editor:** Tap **Layout** in the bottom bar to drag or resize stick, D-pad, and face-button clusters, and save/import/export named layout slots.
-- **Keyboard & mouse:** Tap **KBM** to switch to a multi-touch trackpad (tap to left-click, two-finger tap to right-click, two-finger drag to scroll) and QWERTY keyboard. Active inputs are neutralized on switch.
+In gamepad mode, you get analog sticks (tap for L3/R3), swipeable face buttons and D-pad, analog or digital `LT` / `RT` triggers, gyro tilt steering, and force-feedback rumble.
+
+Tap `Layout` in the bottom bar to drag or resize the sticks, D-pad, face buttons, shoulders, and menu bar, and save, import, or export named layout slots.
+
+Tap `KBM` to switch to a multi-touch trackpad (tap to left-click, two-finger tap to right-click, two-finger drag to scroll) and QWERTY keyboard. Active inputs reset when you switch modes.
 
 ## Repository layout
 
@@ -105,7 +107,7 @@ The server keys sessions by source `SocketAddr`, so clients cannot spoof inputs 
 
 ## Credits
 
-The Fraypad logo is adapted from **Ferris the Crab** by **Karen Rustad Tölva** (<https://rustacean.net/>), released under the CC0 public domain dedication.
+The Fraypad logo is adapted from Ferris the Crab by Karen Rustad Tölva (<https://rustacean.net/>), released under the CC0 public domain dedication.
 
 ## License
 
