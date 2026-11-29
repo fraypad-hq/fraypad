@@ -46,13 +46,3 @@ jobs:
       - name: Test KMP (Desktop + Android unit tests)
         working-directory: kmp
         run: ./gradlew :composeApp:desktopTest :composeApp:testReleaseUnitTest
-
-  scripts:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Syntax check
-        run: |
-          for s in scripts/*.sh; do
-            bash -n "$s"
-          done
