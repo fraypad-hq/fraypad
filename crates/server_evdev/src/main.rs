@@ -1,224 +1,31 @@
 //! Linux `uinput`/`evdev` UDP server binary for Fraypad.
 
+mod uinput;
+
 use std::collections::{HashMap, VecDeque};
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, AsRawFd};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use evdev::{
-    AbsInfo, AbsoluteAxisCode, AttributeSet, EventSummary, FFEffectCode, FFEffectKind, InputEvent,
-    KeyCode, RelativeAxisCode, UInputCode, UinputAbsSetup, uinput::VirtualDevice,
-};
-use nix::errno::Errno;
-use nix::fcntl::{F_SETFL, OFlag, fcntl};
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use evdev::{EventSummary, FFEffectKind, InputEvent, UInputCode, uinput::VirtualDevice};
 use fraypad_protocol::codes;
 use fraypad_server_core::{
     Backend, Config, InputEvent as CoreEvent, Reply, Rumble, ServerCore, Target,
 };
+use nix::errno::Errno;
+use nix::fcntl::{F_SETFL, OFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::signal::{SigHandler, Signal, signal};
 
-fn build_gamepad(player_num: usize) -> Result<VirtualDevice> {
-    let mut keys = AttributeSet::new();
+const DEFAULT_BIND: &str = "0.0.0.0";
+const DEFAULT_PORT: u16 = 54321;
 
-    keys.insert(KeyCode::BTN_SOUTH);
-    keys.insert(KeyCode::BTN_EAST);
-    keys.insert(KeyCode::BTN_NORTH);
-    keys.insert(KeyCode::BTN_WEST);
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
-    keys.insert(KeyCode::BTN_TL);
-    keys.insert(KeyCode::BTN_TR);
-    keys.insert(KeyCode::BTN_TL2);
-    keys.insert(KeyCode::BTN_TR2);
-    keys.insert(KeyCode::BTN_SELECT);
-    keys.insert(KeyCode::BTN_START);
-    keys.insert(KeyCode::BTN_MODE);
-    keys.insert(KeyCode::BTN_THUMBL);
-    keys.insert(KeyCode::BTN_THUMBR);
-
-    let mut ff = AttributeSet::new();
-    ff.insert(FFEffectCode::FF_RUMBLE);
-
-    let stick_setup = AbsInfo::new(0, -32768, 32767, 16, 128, 0);
-    let axis_left_x = UinputAbsSetup::new(AbsoluteAxisCode::ABS_X, stick_setup);
-    let axis_left_y = UinputAbsSetup::new(AbsoluteAxisCode::ABS_Y, stick_setup);
-    let axis_right_x = UinputAbsSetup::new(AbsoluteAxisCode::ABS_RX, stick_setup);
-    let axis_right_y = UinputAbsSetup::new(AbsoluteAxisCode::ABS_RY, stick_setup);
-
-    let trigger_setup = AbsInfo::new(0, 0, 255, 0, 0, 0);
-    let axis_trigger_l = UinputAbsSetup::new(AbsoluteAxisCode::ABS_Z, trigger_setup);
-    let axis_trigger_r = UinputAbsSetup::new(AbsoluteAxisCode::ABS_RZ, trigger_setup);
-
-    let hat_setup = AbsInfo::new(0, -1, 1, 0, 0, 0);
-    let axis_hat_x = UinputAbsSetup::new(AbsoluteAxisCode::ABS_HAT0X, hat_setup);
-    let axis_hat_y = UinputAbsSetup::new(AbsoluteAxisCode::ABS_HAT0Y, hat_setup);
-
-    let name = format!("Fraypad Gamepad (P{})", player_num + 1);
-
-    let input_id = evdev::InputId::new(evdev::BusType::BUS_USB, 0x045E, 0x028E, 0x0110);
-
-    VirtualDevice::builder()?
-        .name(&name)
-        .input_id(input_id)
-        .with_keys(&keys)?
-        .with_ff(&ff)?
-        .with_ff_effects_max(16)
-        .with_absolute_axis(&axis_left_x)?
-        .with_absolute_axis(&axis_left_y)?
-        .with_absolute_axis(&axis_right_x)?
-        .with_absolute_axis(&axis_right_y)?
-        .with_absolute_axis(&axis_trigger_l)?
-        .with_absolute_axis(&axis_trigger_r)?
-        .with_absolute_axis(&axis_hat_x)?
-        .with_absolute_axis(&axis_hat_y)?
-        .build()
-        .context("Failed to build virtual gamepad. Do you have uinput permissions?")
-}
-
-#[allow(clippy::too_many_lines)]
-fn build_mouseboard() -> Result<VirtualDevice> {
-    let mut keys = AttributeSet::new();
-
-    keys.insert(KeyCode::BTN_LEFT);
-    keys.insert(KeyCode::BTN_RIGHT);
-    keys.insert(KeyCode::BTN_MIDDLE);
-
-    let mut axes = AttributeSet::new();
-    axes.insert(RelativeAxisCode::REL_X);
-    axes.insert(RelativeAxisCode::REL_Y);
-    axes.insert(RelativeAxisCode::REL_WHEEL);
-    axes.insert(RelativeAxisCode::REL_HWHEEL);
-
-    keys.insert(KeyCode::KEY_A);
-    keys.insert(KeyCode::KEY_B);
-    keys.insert(KeyCode::KEY_C);
-    keys.insert(KeyCode::KEY_D);
-    keys.insert(KeyCode::KEY_E);
-    keys.insert(KeyCode::KEY_F);
-    keys.insert(KeyCode::KEY_G);
-    keys.insert(KeyCode::KEY_H);
-    keys.insert(KeyCode::KEY_I);
-    keys.insert(KeyCode::KEY_J);
-    keys.insert(KeyCode::KEY_K);
-    keys.insert(KeyCode::KEY_L);
-    keys.insert(KeyCode::KEY_M);
-    keys.insert(KeyCode::KEY_N);
-    keys.insert(KeyCode::KEY_O);
-    keys.insert(KeyCode::KEY_P);
-    keys.insert(KeyCode::KEY_Q);
-    keys.insert(KeyCode::KEY_R);
-    keys.insert(KeyCode::KEY_S);
-    keys.insert(KeyCode::KEY_T);
-    keys.insert(KeyCode::KEY_U);
-    keys.insert(KeyCode::KEY_V);
-    keys.insert(KeyCode::KEY_W);
-    keys.insert(KeyCode::KEY_X);
-    keys.insert(KeyCode::KEY_Y);
-    keys.insert(KeyCode::KEY_Z);
-
-    keys.insert(KeyCode::KEY_0);
-    keys.insert(KeyCode::KEY_1);
-    keys.insert(KeyCode::KEY_2);
-    keys.insert(KeyCode::KEY_3);
-    keys.insert(KeyCode::KEY_4);
-    keys.insert(KeyCode::KEY_5);
-    keys.insert(KeyCode::KEY_6);
-    keys.insert(KeyCode::KEY_7);
-    keys.insert(KeyCode::KEY_8);
-    keys.insert(KeyCode::KEY_9);
-
-    keys.insert(KeyCode::KEY_GRAVE);
-    keys.insert(KeyCode::KEY_MINUS);
-    keys.insert(KeyCode::KEY_EQUAL);
-    keys.insert(KeyCode::KEY_LEFTBRACE);
-    keys.insert(KeyCode::KEY_RIGHTBRACE);
-    keys.insert(KeyCode::KEY_BACKSLASH);
-    keys.insert(KeyCode::KEY_SEMICOLON);
-    keys.insert(KeyCode::KEY_APOSTROPHE);
-    keys.insert(KeyCode::KEY_COMMA);
-    keys.insert(KeyCode::KEY_DOT);
-    keys.insert(KeyCode::KEY_SLASH);
-
-    keys.insert(KeyCode::KEY_ESC);
-    keys.insert(KeyCode::KEY_TAB);
-    keys.insert(KeyCode::KEY_CAPSLOCK);
-    keys.insert(KeyCode::KEY_ENTER);
-    keys.insert(KeyCode::KEY_BACKSPACE);
-    keys.insert(KeyCode::KEY_SPACE);
-
-    keys.insert(KeyCode::KEY_LEFTSHIFT);
-    keys.insert(KeyCode::KEY_RIGHTSHIFT);
-    keys.insert(KeyCode::KEY_LEFTCTRL);
-    keys.insert(KeyCode::KEY_RIGHTCTRL);
-    keys.insert(KeyCode::KEY_LEFTALT);
-    keys.insert(KeyCode::KEY_RIGHTALT);
-    keys.insert(KeyCode::KEY_LEFTMETA);
-    keys.insert(KeyCode::KEY_RIGHTMETA);
-    keys.insert(KeyCode::KEY_COMPOSE);
-
-    keys.insert(KeyCode::KEY_F1);
-    keys.insert(KeyCode::KEY_F2);
-    keys.insert(KeyCode::KEY_F3);
-    keys.insert(KeyCode::KEY_F4);
-    keys.insert(KeyCode::KEY_F5);
-    keys.insert(KeyCode::KEY_F6);
-    keys.insert(KeyCode::KEY_F7);
-    keys.insert(KeyCode::KEY_F8);
-    keys.insert(KeyCode::KEY_F9);
-    keys.insert(KeyCode::KEY_F10);
-    keys.insert(KeyCode::KEY_F11);
-    keys.insert(KeyCode::KEY_F12);
-
-    keys.insert(KeyCode::KEY_SYSRQ);
-    keys.insert(KeyCode::KEY_SCROLLLOCK);
-    keys.insert(KeyCode::KEY_PAUSE);
-    keys.insert(KeyCode::KEY_INSERT);
-    keys.insert(KeyCode::KEY_DELETE);
-    keys.insert(KeyCode::KEY_HOME);
-    keys.insert(KeyCode::KEY_END);
-    keys.insert(KeyCode::KEY_PAGEUP);
-    keys.insert(KeyCode::KEY_PAGEDOWN);
-
-    keys.insert(KeyCode::KEY_UP);
-    keys.insert(KeyCode::KEY_DOWN);
-    keys.insert(KeyCode::KEY_LEFT);
-    keys.insert(KeyCode::KEY_RIGHT);
-
-    keys.insert(KeyCode::KEY_NUMLOCK);
-    keys.insert(KeyCode::KEY_KPSLASH);
-    keys.insert(KeyCode::KEY_KPASTERISK);
-    keys.insert(KeyCode::KEY_KPMINUS);
-    keys.insert(KeyCode::KEY_KPPLUS);
-    keys.insert(KeyCode::KEY_KPENTER);
-    keys.insert(KeyCode::KEY_KP0);
-    keys.insert(KeyCode::KEY_KP1);
-    keys.insert(KeyCode::KEY_KP2);
-    keys.insert(KeyCode::KEY_KP3);
-    keys.insert(KeyCode::KEY_KP4);
-    keys.insert(KeyCode::KEY_KP5);
-    keys.insert(KeyCode::KEY_KP6);
-    keys.insert(KeyCode::KEY_KP7);
-    keys.insert(KeyCode::KEY_KP8);
-    keys.insert(KeyCode::KEY_KP9);
-    keys.insert(KeyCode::KEY_KPDOT);
-
-    keys.insert(KeyCode::KEY_PLAYPAUSE);
-    keys.insert(KeyCode::KEY_STOPCD);
-    keys.insert(KeyCode::KEY_PREVIOUSSONG);
-    keys.insert(KeyCode::KEY_NEXTSONG);
-    keys.insert(KeyCode::KEY_MUTE);
-    keys.insert(KeyCode::KEY_VOLUMEDOWN);
-    keys.insert(KeyCode::KEY_VOLUMEUP);
-
-    let name = "Fraypad MouseBoard";
-
-    VirtualDevice::builder()?
-        .name(name)
-        .with_keys(&keys)?
-        .with_relative_axes(&axes)?
-        .build()
-        .context("Failed to build virtual mouseboard. Do you have uinput permissions?")
+extern "C" fn handle_shutdown(_sig: i32) {
+    SHUTDOWN.store(true, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy)]
@@ -234,45 +41,6 @@ struct FfTable {
     pending: VecDeque<Rumble>,
 }
 
-const NEUTRAL_KEYS: &[u16] = &[
-    codes::BTN_SOUTH,
-    codes::BTN_EAST,
-    codes::BTN_NORTH,
-    codes::BTN_WEST,
-    codes::BTN_TL,
-    codes::BTN_TR,
-    codes::BTN_TL2,
-    codes::BTN_TR2,
-    codes::BTN_SELECT,
-    codes::BTN_START,
-    codes::BTN_MODE,
-    codes::BTN_THUMBL,
-    codes::BTN_THUMBR,
-];
-
-const NEUTRAL_AXES: &[u16] = &[
-    codes::ABS_X,
-    codes::ABS_Y,
-    codes::ABS_RX,
-    codes::ABS_RY,
-    codes::ABS_Z,
-    codes::ABS_RZ,
-    codes::ABS_HAT0X,
-    codes::ABS_HAT0Y,
-];
-
-fn neutral_events() -> Vec<InputEvent> {
-    let mut events = Vec::with_capacity(NEUTRAL_KEYS.len() + NEUTRAL_AXES.len() + 1);
-    for &code in NEUTRAL_KEYS {
-        events.push(InputEvent::new(codes::EV_KEY, code, 0));
-    }
-    for &code in NEUTRAL_AXES {
-        events.push(InputEvent::new(codes::EV_ABS, code, 0));
-    }
-    events.push(InputEvent::new(codes::EV_SYN, 0, 0));
-    events
-}
-
 struct EvdevBackend {
     pads: [Option<VirtualDevice>; fraypad_server_core::MAX_PLAYERS],
     ff: [FfTable; fraypad_server_core::MAX_PLAYERS],
@@ -281,7 +49,7 @@ struct EvdevBackend {
 
 impl EvdevBackend {
     fn new() -> Result<Self> {
-        let mouseboard = build_mouseboard()?;
+        let mouseboard = uinput::build_mouseboard()?;
         println!("Mouseboard created.");
         Ok(Self {
             pads: [None, None, None, None],
@@ -355,14 +123,22 @@ impl EvdevBackend {
             }
         }
     }
+
+    fn cleanup_all(&mut self) {
+        for slot in 0..fraypad_server_core::MAX_PLAYERS {
+            if self.pads[slot].is_some() {
+                self.neutralize_pad(slot);
+                self.destroy_pad(slot);
+            }
+        }
+    }
 }
 
 impl Backend for EvdevBackend {
     fn create_pad(&mut self, slot: usize) {
-        match build_gamepad(slot) {
+        match uinput::build_gamepad(slot) {
             Ok(device) => {
-                let flags = fcntl(device.as_raw_fd(), F_SETFL(OFlag::O_NONBLOCK));
-                if let Err(e) = flags {
+                if let Err(e) = fcntl(device.as_raw_fd(), F_SETFL(OFlag::O_NONBLOCK)) {
                     eprintln!("Failed to set player {} pad non-blocking: {e}", slot + 1);
                 }
                 self.pads[slot] = Some(device);
@@ -382,7 +158,7 @@ impl Backend for EvdevBackend {
 
     fn neutralize_pad(&mut self, slot: usize) {
         if let Some(device) = self.pads[slot].as_mut()
-            && let Err(e) = device.emit(&neutral_events())
+            && let Err(e) = device.emit(&uinput::neutral_events())
         {
             eprintln!("Failed to neutralize player {} pad: {e}", slot + 1);
         }
@@ -415,17 +191,19 @@ struct FraypadServer {
 }
 
 impl FraypadServer {
-    fn new() -> Result<Self> {
+    fn new(bind_addr: &str, port: u16) -> Result<Self> {
         println!("Welcome to Fraypad server! Building virtual devices...");
 
         let backend = EvdevBackend::new()?;
         let core = ServerCore::new(backend, Config::default());
 
-        let socket = UdpSocket::bind("0.0.0.0:54321").context("Failed to bind UDP socket.")?;
+        let addr = format!("{bind_addr}:{port}");
+        let socket = UdpSocket::bind(&addr)
+            .with_context(|| format!("Failed to bind UDP socket on {addr}"))?;
         socket
             .set_nonblocking(true)
             .context("Failed to set socket non-blocking.")?;
-        println!("Server listening on port 54321");
+        println!("Server listening on {addr}");
 
         Ok(Self { core, socket })
     }
@@ -441,7 +219,7 @@ impl FraypadServer {
         let interval = self.core.housekeep_interval();
         let mut last_housekeep = Instant::now();
 
-        loop {
+        while !SHUTDOWN.load(Ordering::Relaxed) {
             let now = Instant::now();
             let remaining = interval.saturating_sub(now.saturating_duration_since(last_housekeep));
             let timeout = PollTimeout::try_from(remaining.as_millis()).unwrap_or(PollTimeout::MAX);
@@ -455,6 +233,10 @@ impl FraypadServer {
             match poll(&mut poll_fds, timeout) {
                 Ok(_) | Err(Errno::EINTR) => {}
                 Err(e) => return Err(e).context("poll error"),
+            }
+
+            if SHUTDOWN.load(Ordering::Relaxed) {
+                break;
             }
 
             self.core.backend_mut().drain_ff();
@@ -481,9 +263,62 @@ impl FraypadServer {
                 self.send_replies(&replies);
             }
         }
+
+        println!("\nShutting down...");
+        self.core.backend_mut().cleanup_all();
+        Ok(())
     }
 }
 
+struct CliArgs {
+    bind: String,
+    port: u16,
+}
+
+fn parse_args() -> Result<Option<CliArgs>> {
+    let mut bind = DEFAULT_BIND.to_string();
+    let mut port = DEFAULT_PORT;
+    let mut args = std::env::args().skip(1);
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "fraypad {}\n\nUsage: fraypad [OPTIONS]\n\nOptions:\n  -b, --bind <ADDR>  IP address to bind [default: {DEFAULT_BIND}]\n  -p, --port <PORT>  UDP port to listen on [default: {DEFAULT_PORT}]\n  -h, --help         Print help\n  -V, --version      Print version",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return Ok(None);
+            }
+            "-V" | "--version" => {
+                println!("fraypad {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "-b" | "--bind" => {
+                bind = args.next().context("Missing value for --bind")?;
+            }
+            "-p" | "--port" => {
+                let raw = args.next().context("Missing value for --port")?;
+                port = raw
+                    .parse::<u16>()
+                    .with_context(|| format!("Invalid port '{raw}'"))?;
+            }
+            other => bail!("Unknown argument '{other}'. Pass --help for usage."),
+        }
+    }
+
+    Ok(Some(CliArgs { bind, port }))
+}
+
 fn main() -> Result<()> {
-    FraypadServer::new()?.run()
+    let Some(cli) = parse_args()? else {
+        return Ok(());
+    };
+
+    // SAFETY: `handle_shutdown` only performs an async-signal-safe atomic store.
+    unsafe {
+        let _ = signal(Signal::SIGINT, SigHandler::Handler(handle_shutdown));
+        let _ = signal(Signal::SIGTERM, SigHandler::Handler(handle_shutdown));
+    }
+
+    FraypadServer::new(&cli.bind, cli.port)?.run()
 }

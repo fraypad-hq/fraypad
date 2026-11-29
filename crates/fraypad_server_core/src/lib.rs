@@ -2,6 +2,29 @@
 //!
 //! Drive [`ServerCore`] from any UDP event loop and implement [`Backend`] for
 //! the host virtual input subsystem (such as Linux `uinput`).
+//!
+//! # Example
+//!
+//! ```
+//! use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+//! use std::time::Instant;
+//! use fraypad_protocol::{Packet, PacketKind};
+//! use fraypad_server_core::{Backend, Config, InputEvent, Rumble, ServerCore, Target};
+//!
+//! struct NoopBackend;
+//! impl Backend for NoopBackend {
+//!     fn create_pad(&mut self, _slot: usize) {}
+//!     fn destroy_pad(&mut self, _slot: usize) {}
+//!     fn neutralize_pad(&mut self, _slot: usize) {}
+//!     fn emit(&mut self, _target: Target, _event: InputEvent) {}
+//!     fn poll_rumble(&mut self, _slot: usize) -> Vec<Rumble> { Vec::new() }
+//! }
+//!
+//! let mut core = ServerCore::new(NoopBackend, Config::default());
+//! let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
+//! let replies = core.handle_datagram(&Packet::new(PacketKind::Hello).to_bytes(), addr, Instant::now());
+//! assert_eq!(replies[0].packet.kind(), Some(PacketKind::Welcome));
+//! ```
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};

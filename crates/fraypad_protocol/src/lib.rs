@@ -3,6 +3,17 @@
 //! Every datagram exchanged between a Fraypad client and server is a fixed
 //! 16-byte little-endian [`Packet`] carrying a handshake, input event,
 //! heartbeat/pong, rumble feedback, or resync request.
+//!
+//! # Example
+//!
+//! ```
+//! use fraypad_protocol::{Packet, PacketKind, codes};
+//!
+//! let pkt = Packet::input(0, 1, codes::EV_KEY, codes::BTN_SOUTH, 1);
+//! let bytes = pkt.to_bytes();
+//! let decoded = Packet::from_bytes(&bytes).expect("valid packet");
+//! assert_eq!(decoded.kind(), Some(PacketKind::Input));
+//! ```
 
 use bytemuck::{Pod, Zeroable};
 
