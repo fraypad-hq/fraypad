@@ -19,5 +19,12 @@ fraypad install-service
 fraypad pair
 ```
 
+For a desktop system tray icon (hover for PIN, click for QR), install `fraypad-tray`:
+
+```sh
+cargo install fraypad-tray
+fraypad-tray
+```
+
 See the [repository README](https://github.com/fraypad-hq/fraypad#readme) for
 package downloads (`.deb`, `.rpm`, AUR) and client setup.

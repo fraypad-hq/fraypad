@@ -5,9 +5,10 @@ members = [
   "crates/fraypad_protocol",
   "crates/fraypad_server_core",
 ]
+exclude = ["tray"]
 
 [workspace.package]
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/fraypad-hq/fraypad"
@@ -21,8 +22,8 @@ chacha20poly1305 = "0.10"
 sha2 = "0.10"
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 qrcode = { version = "0.14", default-features = false }
-fraypad_protocol = { path = "crates/fraypad_protocol", version = "0.6.3" }
-fraypad_server_core = { path = "crates/fraypad_server_core", version = "0.6.3" }
+fraypad_protocol = { path = "crates/fraypad_protocol", version = "0.6.4" }
+fraypad_server_core = { path = "crates/fraypad_server_core", version = "0.6.4" }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -36,9 +37,11 @@ multiple_crate_versions = "allow"
 missing_docs = "deny"
 
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
-strip = "debuginfo"
+panic = "abort"
+strip = "symbols"
 
 [profile.dev.package."*"]
 opt-level = 1

@@ -73,6 +73,7 @@ fn install_service_to(
         unit_path.display()
     );
     println!("Run 'fraypad pair' anytime to show the QR code and pairing PIN.");
+    println!("Tip: install 'fraypad-tray' for a desktop tray icon (hover for PIN, click for QR).");
     Ok(())
 }
 

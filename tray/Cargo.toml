@@ -1,0 +1,27 @@
+[package]
+name = "fraypad-tray"
+version = "0.6.4"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/fraypad-hq/fraypad"
+description = "Minimal system tray companion for Fraypad."
+readme = "README.md"
+keywords = ["gamepad", "tray", "uinput", "linux", "controller"]
+categories = ["gui", "os::linux-apis"]
+
+[dependencies]
+font8x8 = "0.3"
+ksni = "0.2"
+qrcode = { version = "0.14", default-features = false }
+softbuffer = "0.4"
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 1

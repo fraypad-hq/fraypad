@@ -28,9 +28,18 @@ maintainer = "Atharva Potdar <atharva-potdar@users.noreply.github.com>"
 section = "utils"
 priority = "optional"
 depends = "$auto"
+assets = [
+    ["../../target/release/fraypad", "usr/bin/fraypad", "755"],
+    ["../../tray/target/release/fraypad-tray", "usr/bin/fraypad-tray", "755"],
+    ["../../packaging/desktop/fraypad-tray.desktop", "usr/share/applications/fraypad-tray.desktop", "644"],
+    ["../../assets/logo.svg", "usr/share/icons/hicolor/scalable/apps/fraypad.svg", "644"],
+]
 
 [package.metadata.generate-rpm]
 auto-req = "no"
 assets = [
     { source = "target/release/fraypad", dest = "/usr/bin/fraypad", mode = "755" },
+    { source = "tray/target/release/fraypad-tray", dest = "/usr/bin/fraypad-tray", mode = "755" },
+    { source = "packaging/desktop/fraypad-tray.desktop", dest = "/usr/share/applications/fraypad-tray.desktop", mode = "644" },
+    { source = "assets/logo.svg", dest = "/usr/share/icons/hicolor/scalable/apps/fraypad.svg", mode = "644" },
 ]

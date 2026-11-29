@@ -1,0 +1,2 @@
+- Added fraypad-tray Linux desktop companion (hover for PIN, click for QR, Start on login toggle) and bundled it into .deb, .rpm, and AUR packages.
+- Minified Linux server and tray release binaries with fat LTO and symbol stripping.

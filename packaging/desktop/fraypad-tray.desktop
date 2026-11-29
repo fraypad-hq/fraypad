@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Fraypad
+Comment=Wireless Xbox 360 controller, trackpad, and keyboard server
+Exec=fraypad-tray
+Icon=fraypad
+Terminal=false
+Categories=Utility;Game;
+StartupNotify=false

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag (e.g. v0.6.1)
+        description: Release tag (e.g. v0.6.3)
         required: true
         type: string
 
@@ -37,22 +37,30 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install musl-tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y musl-tools libdbus-1-dev pkg-config
 
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deb,cargo-generate-rpm
 
-      - name: Build static Linux binary
-        run: cargo build --release --target x86_64-unknown-linux-musl -p fraypad
+      - name: Build static Linux server and tray
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl -p fraypad
+          cargo build --manifest-path tray/Cargo.toml --release
 
-      - name: Build .deb and .rpm
+      - name: Package .deb, .rpm, and tray tarball
         run: |
           mkdir -p dist target/release
           cp target/x86_64-unknown-linux-musl/release/fraypad target/release/fraypad
           cargo deb -p fraypad --target x86_64-unknown-linux-musl --no-build --no-strip -o dist/fraypad-linux-x86_64.deb
           cargo generate-rpm -p crates/server_evdev -o dist/fraypad-linux-x86_64.rpm
+
+          mkdir -p dist/tray-pkg
+          cp tray/target/release/fraypad-tray dist/tray-pkg/fraypad-tray
+          cp packaging/desktop/fraypad-tray.desktop dist/tray-pkg/fraypad-tray.desktop
+          cp assets/logo.svg dist/tray-pkg/fraypad.svg
+          tar -C dist/tray-pkg -czf dist/fraypad-tray-linux-x86_64.tar.gz fraypad-tray fraypad-tray.desktop fraypad.svg
 
       - name: Upload packages to GitHub Release
         env:
@@ -61,6 +69,7 @@ jobs:
           gh release upload "${{ steps.meta.outputs.tag }}" \
             dist/fraypad-linux-x86_64.deb \
             dist/fraypad-linux-x86_64.rpm \
+            dist/fraypad-tray-linux-x86_64.tar.gz \
             --clobber
 
   aur:
@@ -79,9 +88,13 @@ jobs:
           fi
 
           VERSION="${TAG#v}"
-          TAR_URL="https://github.com/${REPO}/releases/download/${TAG}/fraypad-linux-x86_64.tar.gz"
+          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          TAR_URL="${BASE_URL}/fraypad-linux-x86_64.tar.gz"
+          TRAY_URL="${BASE_URL}/fraypad-tray-linux-x86_64.tar.gz"
           curl -fsSL "$TAR_URL" -o /tmp/fraypad.tar.gz
-          SHA256="$(sha256sum /tmp/fraypad.tar.gz | awk '{print $1}')"
+          curl -fsSL "$TRAY_URL" -o /tmp/fraypad-tray.tar.gz
+          SHA_SERVER="$(sha256sum /tmp/fraypad.tar.gz | awk '{print $1}')"
+          SHA_TRAY="$(sha256sum /tmp/fraypad-tray.tar.gz | awk '{print $1}')"
 
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
@@ -102,13 +115,23 @@ jobs:
           arch=('x86_64')
           url="https://github.com/${REPO}"
           license=('Apache-2.0')
+          depends=('dbus')
           provides=('fraypad')
           conflicts=('fraypad')
-          source=("fraypad-\${pkgver}.tar.gz::${TAR_URL}")
-          sha256sums=('${SHA256}')
+          source=(
+              "fraypad-\${pkgver}.tar.gz::${TAR_URL}"
+              "fraypad-tray-\${pkgver}.tar.gz::${TRAY_URL}"
+          )
+          sha256sums=(
+              '${SHA_SERVER}'
+              '${SHA_TRAY}'
+          )
 
           package() {
               install -Dm755 "\$srcdir/fraypad-linux-x86_64" "\$pkgdir/usr/bin/fraypad"
+              install -Dm755 "\$srcdir/fraypad-tray" "\$pkgdir/usr/bin/fraypad-tray"
+              install -Dm644 "\$srcdir/fraypad-tray.desktop" "\$pkgdir/usr/share/applications/fraypad-tray.desktop"
+              install -Dm644 "\$srcdir/fraypad.svg" "\$pkgdir/usr/share/icons/hicolor/scalable/apps/fraypad.svg"
           }
           EOF
 
@@ -120,10 +143,13 @@ jobs:
           	url = https://github.com/${REPO}
           	arch = x86_64
           	license = Apache-2.0
+          	depends = dbus
           	provides = fraypad
           	conflicts = fraypad
           	source = fraypad-${VERSION}.tar.gz::${TAR_URL}
-          	sha256sums = ${SHA256}
+          	source = fraypad-tray-${VERSION}.tar.gz::${TRAY_URL}
+          	sha256sums = ${SHA_SERVER}
+          	sha256sums = ${SHA_TRAY}
 
           pkgname = fraypad-bin
           EOF

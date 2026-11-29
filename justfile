@@ -22,6 +22,7 @@ _gradle *args:
 # Format Rust code
 fmt:
     cargo fmt --all
+    cargo fmt --manifest-path tray/Cargo.toml
 
 # Run Rust fmt check, clippy, docs, and tests
 check-rust:
@@ -29,6 +30,11 @@ check-rust:
     cargo clippy --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
     cargo test --workspace
+
+# Run tray crate fmt and clippy checks
+check-tray:
+    cargo fmt --manifest-path tray/Cargo.toml --check
+    cargo clippy --manifest-path tray/Cargo.toml --all-targets -- -D warnings
 
 # Run KMP desktop + Android unit tests
 test-kmp:
@@ -84,6 +90,11 @@ publish notes_file="":
         echo "error: version mismatch: Cargo.toml={{version}} vs build.gradle.kts=$android_ver" >&2
         exit 1
     fi
+    tray_ver="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' tray/Cargo.toml | head -n 1)"
+    if [[ "{{version}}" != "$tray_ver" ]]; then
+        echo "error: version mismatch: Cargo.toml={{version}} vs tray/Cargo.toml=$tray_ver" >&2
+        exit 1
+    fi
     version_code="$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' kmp/composeApp/build.gradle.kts | head -n 1)"
     if [[ ! -f "fastlane/metadata/android/en-US/changelogs/$version_code.txt" ]]; then
         echo "error: missing fastlane changelog: fastlane/metadata/android/en-US/changelogs/$version_code.txt" >&2
@@ -91,7 +102,7 @@ publish notes_file="":
     fi
 
     # 2. Run all checks and build release artifacts
-    just check release
+    just check check-tray release
 
     # 3. Publish crates to crates.io in dependency order (idempotent)
     for crate in fraypad_protocol fraypad_server_core fraypad; do
@@ -102,6 +113,12 @@ publish notes_file="":
             cargo publish -p "$crate"
         fi
     done
+    if curl -fsS -A "fraypad-release" "https://crates.io/api/v1/crates/fraypad-tray/{{version}}" >/dev/null 2>&1; then
+        echo "==> fraypad-tray v{{version}} already on crates.io, skipping"
+    else
+        echo "==> Publishing fraypad-tray v{{version}} to crates.io"
+        cargo publish --manifest-path tray/Cargo.toml
+    fi
 
     # 4. Tag and push (idempotent)
     if ! git rev-parse -q --verify "refs/tags/v{{version}}" >/dev/null; then

@@ -43,6 +43,7 @@ If `/dev/uinput` is not yet accessible, `fraypad` prompts to install the `uacces
 - `fraypad install-rule` / `fraypad uninstall-rule`: install or remove the `/dev/uinput` `uaccess` udev rule
 - `fraypad install-service` / `fraypad uninstall-service`: enable or remove the auto-start `systemd --user` service
 - `fraypad pair`: print the LAN IP, QR code, and current pairing PIN for a running server or service
+- `fraypad-tray`: optional desktop system tray (included in `.deb`, `.rpm`, and AUR, or via `cargo install fraypad-tray`) — hover for PIN, click for QR, and toggle **Start on login**
 
 On startup, `fraypad` prints your LAN IP, a terminal QR code, and a 6-digit pairing PIN (rotating every 5 minutes). If port `54321` is already in use and `--port` was not passed, it falls back across `54321..=54325`.
 
