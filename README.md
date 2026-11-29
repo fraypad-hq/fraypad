@@ -11,7 +11,7 @@
 
 Turn your phone into a wireless Xbox 360 controller, trackpad, and keyboard for Linux.
 
-A lightweight Rust server on your PC receives 16-byte UDP packets from the phone app and creates virtual `uinput` devices spoofed as Microsoft Xbox 360 controllers (plus a shared keyboard/mouse), so games pick them up with zero extra configuration.
+A lightweight Rust server on your PC receives authenticated, `ChaCha20-Poly1305` encrypted UDP packets from the phone app and creates virtual `uinput` devices spoofed as Microsoft Xbox 360 controllers (plus a shared keyboard and mouse), so games pick them up with zero extra configuration.
 
 <p align="center">
   <img src="assets/pad-view.png" alt="Fraypad gamepad view" width="49%" />
@@ -39,15 +39,19 @@ Install from crates.io or grab the tarball from [Releases](https://github.com/fr
 
 ```sh
 cargo install fraypad
-fraypad --port 54321
-# Server listening on 0.0.0.0:54321
+fraypad
 ```
+
+On startup, `fraypad` prints your LAN IP, a terminal QR code, and a 6-digit pairing PIN. If port `54321` is already in use and `--port` was not passed, it falls back across `54321..=54325`.
 
 Options:
 - `-b, --bind <ADDR>`: bind address (default `0.0.0.0`)
 - `-p, --port <PORT>`: UDP port (default `54321`)
+- `--no-kbm` / `--gamepad-only`: disable the virtual keyboard and mouse (the app hides its `KBM` toggle automatically)
+- `--no-discover`: disable LAN `Discover`/`Announce` broadcasts
+- `--rekey`: regenerate the persistent pairing key in `$XDG_CONFIG_HOME/fraypad/server.key`
 
-Make sure your firewall allows inbound `UDP 54321` on your LAN. Each `Fraypad Gamepad (P1..P4)` appears when a client connects and is torn down when it disconnects.
+Make sure your firewall allows inbound UDP on your chosen port (default `54321`). Each `Fraypad Gamepad (P1..P4)` appears when a client connects and is torn down when it disconnects.
 
 ### 3. Run the phone (or desktop) app
 
@@ -64,7 +68,7 @@ To run the desktop client instead:
 cd kmp && ./gradlew :composeApp:run
 ```
 
-On first launch, the Settings overlay opens and scans the LAN for running servers. Pick a discovered server to connect, or turn on Manual IP Entry to type an `IP:port` directly.
+On first launch, the app opens a portrait pairing screen and scans the LAN for running servers. Enter the 6-digit PIN shown by the server or tap `Scan QR Code`, then it switches to landscape gamepad mode. Subsequent launches auto-connect to your paired server and re-scan by pinned server identity if its IP or port changes.
 
 ## Controls & features
 
@@ -78,7 +82,7 @@ Tap `KBM` to switch to a multi-touch trackpad (tap to left-click, two-finger tap
 
 | Path | Purpose |
 | --- | --- |
-| `crates/fraypad_protocol` | Fixed 16-byte UDP wire format and `evdev` constants. |
+| `crates/fraypad_protocol` | 16-byte wire `Packet`, `ChaCha20-Poly1305` AEAD framing, replay window, and pairing helpers. |
 | `crates/fraypad_server_core` | Backend-agnostic session table, sequence checks, and rumble routing. |
 | `crates/server_evdev` | Linux `fraypad` server binary (`poll()` + `uinput`). |
 | `kmp/` | Compose Multiplatform client (Android + Desktop). |
@@ -86,7 +90,7 @@ Tap `KBM` to switch to a multi-touch trackpad (tap to left-click, two-finger tap
 
 ## Protocol
 
-Everything on the wire is a 16-byte little-endian `Packet`:
+Control messages use a 16-byte little-endian `Packet` wrapped in a 40-byte `ChaCha20-Poly1305` AEAD datagram (`8B seq | 16B ciphertext | 16B Poly1305 tag`) with a 64-packet sliding replay window:
 
 ```
 offset  size  field        meaning
@@ -97,10 +101,10 @@ offset  size  field        meaning
   6      2    seq_id       wrapping per-route sequence (Input only)
   8      2    event_type   evdev type (bit 15 = KBM route) / weak rumble
  10      2    code         evdev code / strong rumble
- 12      4    value        evdev value / payload / rumble duration (ms)
+ 12      4    value        evdev value / capability flags / rumble duration (ms)
 ```
 
-The server keys sessions by source `SocketAddr`, so clients cannot spoof inputs into another player's slot.
+Pairing uses X25519 key exchange protected by the server's 6-digit PIN (`PairReq`/`PairResp`) or direct key transfer via QR code (`fraypad://<ip>:<port>/<key>`). `Announce` appends an 8-byte SHA-256 server fingerprint and up to 48 UTF-8 bytes of server name. Once paired, all session packets are authenticated and encrypted with the shared key.
 
 ## Credits
 

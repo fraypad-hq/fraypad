@@ -1,9 +1,9 @@
-//! Wire-format definitions and Linux `evdev` constants for Fraypad.
+//! Wire-format definitions, AEAD framing, replay protection, and Linux `evdev` constants for Fraypad.
 //!
-//! Packets exchanged between a Fraypad client and server start with a fixed
-//! 16-byte little-endian [`Packet`] carrying a handshake, input event,
-//! heartbeat/pong, rumble feedback, resync request, or LAN discovery message
-//! (`Announce` may append up to 48 UTF-8 bytes of server name).
+//! Control messages use a fixed 16-byte little-endian [`Packet`] wrapped in a
+//! 40-byte `ChaCha20-Poly1305` AEAD datagram via [`seal_packet`] and [`open_packet`].
+//! `Announce` appends an 8-byte server identity fingerprint and up to 48 UTF-8 bytes
+//! of server name, and `PairReq`/`PairResp` carry X25519 PIN-authenticated pairing.
 //!
 //! # Example
 //!
