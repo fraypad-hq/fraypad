@@ -118,7 +118,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            client_timeout: Duration::from_secs(5),
+            client_timeout: Duration::from_millis(2500),
             housekeep_interval: Duration::from_millis(250),
             listen_port: 54321,
             kbm_enabled: true,
