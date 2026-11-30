@@ -663,13 +663,11 @@ class FraypadClient(private val platform: PlatformServices) {
             val nowMs = platform.currentTimeMs()
             if (bytes == null) {
                 if (connState == ConnState.Connected && nowMs - lastContactMs >= 3000L) {
-                    disconnect(
-                        sendBye = false,
-                        statusOverride = "Lost contact with server.",
-                        isError = true,
-                        promptSettings = true,
-                    )
-                    break
+                    Snapshot.withMutableSnapshot {
+                        connState = ConnState.Connecting
+                        statusText = "Reconnecting..."
+                        statusIsError = true
+                    }
                 }
                 continue
             }
@@ -754,6 +752,7 @@ class FraypadClient(private val platform: PlatformServices) {
                     platform.sleepMs(500)
                 }
                 ConnState.Connected -> {
+                    helloAttempts = 0
                     val elapsed = (platform.currentTimeMs() - startTimeMs).toInt()
                     val hb = Protocol.Packet(Protocol.Kind.Heartbeat, value = elapsed)
                     enqueueSend(hb)
